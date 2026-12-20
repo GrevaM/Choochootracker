@@ -11,7 +11,7 @@
 #include "../../src/screens/screens.h"
 #endif
 #include "startup_timing.h"
-#if defined(MACOS_BUILD) || defined(SNDSTATION_BUILD) || defined(PS4_BUILD)
+#if defined(ANDROID_BUILD) || defined(MACOS_BUILD) || defined(SNDSTATION_BUILD) || defined(PS4_BUILD)
 #include "corelib_assets.h"
 #endif
 #ifdef PS4_BUILD
