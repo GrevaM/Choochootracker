@@ -261,7 +261,10 @@ struct BitmapTexture {
   SDL_Texture* texture;
   uint32_t color;
   bool dirty;
+  Bitmap* bitmap;
+  BitmapTexture* next;
 };
+static BitmapTexture* bitmapTextureList = NULL;
 static CachedCell cellCache[TEXT_ROWS][TEXT_COLS];
 
 static void invalidateCellCache(void) {
@@ -316,6 +319,63 @@ static void setTextureNearest(SDL_Texture* texture) {
   // renderer-wide nearest-neighbor hint below is their equivalent.
   (void)texture;
 #endif
+}
+
+// Bitmap textures are separate from the composition/font render targets.
+// Android can recreate its EGL surface or renderer while Bitmap objects remain
+// alive, so keep a registry and lazily rebuild their SDL textures after reset.
+static SDL_Texture* createBitmapTexture(const Bitmap* bitmap) {
+  if (!renderer || !bitmap || bitmap->widthPixels <= 0 || bitmap->heightPixels <= 0)
+    return NULL;
+  SDL_Texture* texture = SDL_CreateTexture(renderer, nativeTexturePixelFormat(),
+    SDL_TEXTUREACCESS_STREAMING, bitmap->widthPixels, bitmap->heightPixels);
+  if (texture) {
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    setTextureNearest(texture);
+  }
+  return texture;
+}
+
+static BitmapTexture* ensureBitmapTexture(Bitmap* bitmap) {
+  if (!bitmap) return NULL;
+  BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
+  if (!uploaded) {
+    uploaded = (BitmapTexture*)calloc(1, sizeof(BitmapTexture));
+    if (!uploaded) return NULL;
+    uploaded->bitmap = bitmap;
+    uploaded->dirty = true;
+    uploaded->next = bitmapTextureList;
+    bitmapTextureList = uploaded;
+    bitmap->userdata = uploaded;
+  }
+  if (!uploaded->texture) {
+    uploaded->texture = createBitmapTexture(bitmap);
+    uploaded->dirty = true;
+    uploaded->color = 0;
+  }
+  return uploaded;
+}
+
+static void resetBitmapTextures(void) {
+  for (BitmapTexture* item = bitmapTextureList; item; item = item->next) {
+    if (item->texture) SDL_DestroyTexture(item->texture);
+    item->texture = NULL;
+    item->color = 0;
+    item->dirty = true;
+  }
+}
+
+static void cleanupBitmapTextures(void) {
+  BitmapTexture* item = bitmapTextureList;
+  bitmapTextureList = NULL;
+  while (item) {
+    BitmapTexture* next = item->next;
+    if (item->texture) SDL_DestroyTexture(item->texture);
+    if (item->bitmap && item->bitmap->userdata == item)
+      item->bitmap->userdata = NULL;
+    free(item);
+    item = next;
+  }
 }
 
 #ifndef WEB_BUILD
@@ -1143,6 +1203,7 @@ int gfxSetup(int *screenWidth, int *screenHeight) {
 }
 
 void gfxCleanup(void) {
+  cleanupBitmapTextures();
   destroyRenderTarget(titleTexture);
   destroyRenderTarget(backgroundTexture);
   destroyRenderTarget(fontTexture);
@@ -1665,30 +1726,16 @@ Bitmap* gfxBitmapCreate(int widthChars, int heightChars) {
   // Allocate and zero the pixel data
   int dataSize = bitmap->widthPixels * bitmap->heightPixels;
   bitmap->data = (uint8_t*)malloc(dataSize);
+  bitmap->userdata = NULL;
   if (!bitmap->data) {
     free(bitmap);
     return NULL;
   }
   memset(bitmap->data, 0, dataSize);
 
-  // Create SDL texture for hardware-accelerated rendering
-  SDL_Texture* texture = SDL_CreateTexture(
-    renderer,
-    nativeTexturePixelFormat(),
-    SDL_TEXTUREACCESS_STREAMING,
-    bitmap->widthPixels,
-    bitmap->heightPixels
-  );
-  BitmapTexture* uploaded = texture ? (BitmapTexture*)malloc(sizeof(BitmapTexture)) : NULL;
-  if (texture && uploaded) {
-    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-    setTextureNearest(texture);
-    *uploaded = {texture, 0, true};
-  } else if (texture) {
-    SDL_DestroyTexture(texture);
-  }
-  bitmap->userdata = uploaded;
-
+  // Texture creation may temporarily fail while Android is attaching its
+  // first EGL surface. Keep the Bitmap alive and retry from gfxDrawBitmap().
+  ensureBitmapTexture(bitmap);
   return bitmap;
 }
 
@@ -1702,14 +1749,16 @@ void gfxBitmapClear(Bitmap* bitmap) {
 void gfxBitmapFree(Bitmap* bitmap) {
   if (!bitmap) return;
 
-  if (bitmap->userdata) {
-    BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
-    SDL_DestroyTexture(uploaded->texture);
+  BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
+  if (uploaded) {
+    BitmapTexture** link = &bitmapTextureList;
+    while (*link && *link != uploaded) link = &(*link)->next;
+    if (*link == uploaded) *link = uploaded->next;
+    if (uploaded->texture) SDL_DestroyTexture(uploaded->texture);
     free(uploaded);
+    bitmap->userdata = NULL;
   }
-  if (bitmap->data) {
-    free(bitmap->data);
-  }
+  free(bitmap->data);
   free(bitmap);
 }
 
@@ -1719,7 +1768,7 @@ void gfxDrawBitmap(Bitmap* bitmap, int col, int row) {
   cursorAreaPainted(paintedArea);
   invalidateCellRect(col, row, bitmap->widthChars, bitmap->heightChars);
 
-  BitmapTexture* uploaded = (BitmapTexture*)bitmap->userdata;
+  BitmapTexture* uploaded = ensureBitmapTexture(bitmap);
   if (!uploaded || !uploaded->texture) return;
   SDL_Texture* texture = uploaded->texture;
 
@@ -1736,25 +1785,39 @@ void gfxDrawBitmap(Bitmap* bitmap, int col, int row) {
 #else
   const bool upload = uploaded->dirty || uploaded->color != fgColor;
 #endif
-  if (upload && SDL_LockTexture(texture, NULL, &pixels, &pitch) == 0) {
-    uint32_t* pixelData = (uint32_t*)pixels;
-
-    for (int y = 0; y < bitmap->heightPixels; y++) {
-      for (int x = 0; x < bitmap->widthPixels; x++) {
-        uint8_t alpha = bitmap->data[y * bitmap->widthPixels + x];
-#ifdef MIYOOPORTS_BUILD
-        pixelData[y * (pitch / 4) + x] = ((uint32_t)alpha << 24) |
-          ((uint32_t)fgR << 16) | ((uint32_t)fgG << 8) | fgB;
-#else
-        pixelData[y * (pitch / 4) + x] = (fgR << 24) | (fgG << 16) | (fgB << 8) | alpha;
-#endif
-      }
+  if (upload) {
+    int locked = SDL_LockTexture(texture, NULL, &pixels, &pitch) == 0;
+    if (!locked) {
+      // A stale texture can survive in application-owned Bitmap objects when
+      // Android recreates its renderer without destroying those objects.
+      SDL_DestroyTexture(texture);
+      uploaded->texture = texture = createBitmapTexture(bitmap);
+      uploaded->dirty = true;
+      locked = texture && SDL_LockTexture(texture, NULL, &pixels, &pitch) == 0;
     }
+    if (locked) {
+      uint32_t* pixelData = (uint32_t*)pixels;
 
-    SDL_UnlockTexture(texture);
-    uploaded->dirty = false;
-    uploaded->color = fgColor;
+      for (int y = 0; y < bitmap->heightPixels; y++) {
+        for (int x = 0; x < bitmap->widthPixels; x++) {
+          uint8_t alpha = bitmap->data[y * bitmap->widthPixels + x];
+#ifdef MIYOOPORTS_BUILD
+          pixelData[y * (pitch / 4) + x] = ((uint32_t)alpha << 24) |
+            ((uint32_t)fgR << 16) | ((uint32_t)fgG << 8) | fgB;
+#else
+          pixelData[y * (pitch / 4) + x] = (fgR << 24) | (fgG << 16) | (fgB << 8) | alpha;
+#endif
+        }
+      }
+
+      SDL_UnlockTexture(texture);
+      uploaded->dirty = false;
+      uploaded->color = fgColor;
+    }
   }
+
+  // Do not submit a missing or still-unusable texture to the renderer.
+  if (!texture || (upload && uploaded->dirty)) return;
 
   // Draw the texture at the specified character position
   SDL_Rect destRect = {
@@ -1852,6 +1915,8 @@ void gfxHandleResize(int width, int height) {
 void gfxHandleRenderReset(void) {
 #ifndef WEB_BUILD
   if (!renderer) return;
+  resetBitmapTextures();
+  invalidateCellCache();
   destroyRenderTarget(titleTexture);
   destroyRenderTarget(backgroundTexture);
   backgroundTextureW = backgroundTextureH = 0;

@@ -364,7 +364,15 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
 #endif
 
 #if defined(MOBILE_LIFECYCLE) || defined(SNDSTATION_BUILD)
+  // Android may finish attaching its first native window/EGL surface shortly
+  // after native main() has started. Repaint the whole tracker during the
+  // first half-second so the first visible surface never keeps a partial or
+  // uninitialized composition frame. Foreground/restore events extend this.
+#ifdef ANDROID_BUILD
+  int wakeRedrawFrames = FPS / 2;
+#else
   int wakeRedrawFrames = 0;
+#endif
 #endif
 
   // Initialize bundled assets
