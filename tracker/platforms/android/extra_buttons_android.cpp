@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <SDL2/SDL.h>
 #include "extra_buttons_android.h"
+#include "../../src/corelib/corelib_mainloop.h"
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_paiheulevrai_choochootracker_ChooChooTrackerActivity_nativeExtraButton(
@@ -15,4 +16,16 @@ Java_com_paiheulevrai_choochootracker_ChooChooTrackerActivity_nativeExtraButton(
   event.user.data1 = (void*)(intptr_t)keyCode;
   event.user.data2 = (void*)(intptr_t)(down ? 1 : 0);
   SDL_PushEvent(&event);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_paiheulevrai_choochootracker_ChooChooTrackerActivity_nativeIsTouchLayoutEditing(
+    JNIEnv*, jclass) {
+  return mainLoopIsTouchLayoutEditing() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_paiheulevrai_choochootracker_ChooChooTrackerActivity_nativeTouchLayoutDecision(
+    JNIEnv*, jclass, jint decision) {
+  mainLoopPostTouchLayoutDecision((int)decision);
 }

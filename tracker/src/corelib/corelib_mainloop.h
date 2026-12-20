@@ -37,6 +37,10 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
 void mainLoopDelay(int ms);
 void mainLoopQuit(void);
 void mainLoopTriggerQuit(void);
+// Android virtual-pad layout editor; decisions are posted from Android's UI thread.
+void mainLoopStartTouchLayoutEditor(void);
+int mainLoopIsTouchLayoutEditing(void);
+void mainLoopPostTouchLayoutDecision(int decision); // 1 save, 2 discard, 3 continue
 // UI-only pacing. Audio remains owned by SDL's callback thread.
 void mainLoopSetTargetFps(int fps);
 int mainLoopGetTargetFps(void);

@@ -160,6 +160,18 @@ void gfxReloadFont(void);
  */
 void gfxDrawHUD(void);
 void gfxSetButtonPressed(int buttonIndex, int pressed);
+// Android touch-layout editor. Positions and visibility are committed only
+// after the native Android Back confirmation dialog accepts the changes.
+void gfxTouchLayoutReloadSaved(void);
+void gfxTouchLayoutBegin(void);
+int gfxTouchLayoutCommit(void);
+void gfxTouchLayoutCancel(void);
+void gfxTouchLayoutResetAndSave(void);
+int gfxTouchLayoutHitTest(int x, int y);
+void gfxTouchLayoutEditTouchDown(int x, int y);
+void gfxTouchLayoutEditTouchMove(int x, int y);
+void gfxTouchLayoutEditTouchUp(void);
+int gfxTouchLayoutIsVisible(int item);
 void gfxHandleResize(int width, int height);
 void gfxHandleRenderReset(void);
 const char* gfxGetRendererType(void);

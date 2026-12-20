@@ -7,6 +7,7 @@
 #include "corelib_file.h"
 #include "corelib_font.h"
 #include "corelib_gfx.h"
+#include "corelib_mainloop.h"
 #include "corelib_audio.h"
 #include "file_browser.h"
 #include "screens.h"
@@ -219,7 +220,13 @@ static void controlsStatic(void) { gfxSetFgColor(appSettings.colorScheme.textTit
 #ifdef TOUCH_INPUT
 static const int controlsHapticsRow = 3;
 static const int controlsHidePadRow = 4;
+#ifdef ANDROID_BUILD
+static const int controlsResetTouchRow = 5;
+static const int controlsEditTouchRow = 6;
+static const int controlsKeyMappingRow = 7;
+#else
 static const int controlsKeyMappingRow = 5;
+#endif
 #else
 static const int controlsKeyMappingRow = 3;
 #endif
@@ -229,7 +236,13 @@ static void controlsCursor(int, int row) {
   if (row < 3) gfxCursor(23, controlsRowY(row), row < 2 ? 3 : 6);
   else if (row == controlsKeyMappingRow) gfxCursor(0, controlsRowY(row), 11);
 #ifdef TOUCH_INPUT
-  else gfxCursor(23, controlsRowY(row), 3);
+#ifdef ANDROID_BUILD
+  else if (row == controlsResetTouchRow) gfxCursor(0, controlsRowY(row), 18);
+  else if (row == controlsEditTouchRow) gfxCursor(0, controlsRowY(row), 17);
+  else if (row != controlsKeyMappingRow) gfxCursor(23, controlsRowY(row), 3);
+#else
+  else if (row != controlsKeyMappingRow) gfxCursor(23, controlsRowY(row), 3);
+#endif
 #endif
 }
 static void controlsField(int, int row, CellState state) {
@@ -242,6 +255,10 @@ static void controlsField(int, int row, CellState state) {
 #ifdef TOUCH_INPUT
   else if (row == controlsHapticsRow) { gfxPrint(0, y, "Touch haptics"); gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(23, y, appSettings.touchHaptics ? "ON " : "OFF"); }
   else if (row == controlsHidePadRow) { gfxPrint(0, y, "Hide pad w/ gamepad"); gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(23, y, appSettings.hideTouchPadWithGamepad ? "ON " : "OFF"); }
+#ifdef ANDROID_BUILD
+  else if (row == controlsResetTouchRow) { gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, y, "Restore touch layout"); }
+  else if (row == controlsEditTouchRow) { gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, y, "Edit touch layout"); }
+#endif
 #endif
   else if (row == controlsKeyMappingRow) { gfxSetFgColor(state == CellState::focus ? cs.cursor : cs.textDefault); gfxPrint(0, y, "Key mapping"); }
 }
@@ -250,6 +267,20 @@ static int controlsEdit(int, int row, CellEditAction action) {
   if (row == 1) { uint8_t value = appSettings.keyRepeatSpeed; int handled = edit8noLast(action, &value, 2, 1, 12); if (handled) appSettings.keyRepeatSpeed = value; return handled; }
   if (row == 2) { uint8_t value = (uint8_t)appSettings.stickLiveMode; int handled = edit8noLast(action, &value, 1, 0, 2); if (handled) appSetStickLiveMode((StickLiveMode)value); return handled; }
 #ifdef TOUCH_INPUT
+#ifdef ANDROID_BUILD
+  if (row == controlsResetTouchRow) {
+    if (action != CellEditAction::tap) return 0;
+    gfxTouchLayoutResetAndSave();
+    screenMessage(MESSAGE_TIME, "Touch layout restored");
+    return 1;
+  }
+  if (row == controlsEditTouchRow) {
+    if (action != CellEditAction::tap) return 0;
+    mainLoopStartTouchLayoutEditor();
+    screenMessage(MESSAGE_TIME, "Drag=move, tap=hide/show; BACK=finish");
+    return 1;
+  }
+#endif
   if (row == controlsHapticsRow) {
     uint8_t value = appSettings.touchHaptics;
     if (action == CellEditAction::tap || action == CellEditAction::doubleTap) value ^= 1;

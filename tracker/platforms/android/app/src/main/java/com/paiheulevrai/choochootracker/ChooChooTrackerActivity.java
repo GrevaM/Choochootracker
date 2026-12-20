@@ -2,6 +2,7 @@ package com.paiheulevrai.choochootracker;
 
 import android.Manifest;
 import android.app.PendingIntent;
+import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -222,10 +223,50 @@ public final class ChooChooTrackerActivity extends SDLActivity {
     // does not turn into usable controller buttons. Hand them to the native
     // side ourselves.
     public static native void nativeExtraButton(int keyCode, boolean down);
+    public static native boolean nativeIsTouchLayoutEditing();
+    public static native void nativeTouchLayoutDecision(int decision);
+    private boolean touchLayoutDialogShowing;
+
+    private void showTouchLayoutConfirmation() {
+        if (touchLayoutDialogShowing || !nativeIsTouchLayoutEditing()) return;
+        touchLayoutDialogShowing = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Touch controls")
+            .setMessage("Save the touch-control layout changes?")
+            .setPositiveButton("Save changes", (d, which) ->
+                nativeTouchLayoutDecision(1))
+            .setNegativeButton("Discard changes", (d, which) ->
+                nativeTouchLayoutDecision(2))
+            .setNeutralButton("Continue editing", (d, which) ->
+                nativeTouchLayoutDecision(3))
+            .setCancelable(false)
+            .create();
+        dialog.setOnDismissListener(d -> touchLayoutDialogShowing = false);
+        dialog.show();
+    }
+
+    // Also handle Android's system Back callback (including newer navigation
+    // modes), not only devices that deliver KEYCODE_BACK through dispatchKeyEvent.
+    @Override
+    public void onBackPressed() {
+        if (nativeIsTouchLayoutEditing()) {
+            showTouchLayoutConfirmation();
+            return;
+        }
+        super.onBackPressed();
+    }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
+        // During touch-layout editing, Back opens a real Android dialog. The
+        // SDL on-screen buttons are intentionally inactive in this mode, so
+        // every choice must be reachable directly with the touchscreen.
+        if (keyCode == KeyEvent.KEYCODE_BACK && nativeIsTouchLayoutEditing()) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled())
+                showTouchLayoutConfirmation();
+            return true;
+        }
         if (keyCode >= KeyEvent.KEYCODE_BUTTON_1 && keyCode <= KeyEvent.KEYCODE_BUTTON_16) {
             if (event.getRepeatCount() == 0) {
                 nativeExtraButton(keyCode, event.getAction() == KeyEvent.ACTION_DOWN);

@@ -118,6 +118,129 @@ static SDL_Rect getTrackerViewport(void) {
 static void useWindowPixels(void) {
   selectRenderTarget(NULL);
 }
+
+#if defined(TOUCH_INPUT)
+// A layout entry stores normalized positions separately for portrait and
+// landscape. Rectangles keep their default size, so the tracker itself is
+// never resized or distorted when controls are rearranged.
+static bool touchLayoutVisible[9] = {true, true, true, true, true, true, true, true, true};
+static int touchLayoutSavedPosition[2][9][2];
+static bool touchLayoutLoaded = false;
+static bool touchLayoutSuppressSaved = false;
+static bool touchLayoutSessionActive = false;
+static SDL_Rect touchLayoutSessionRects[13];
+static bool touchLayoutSessionVisible[9];
+static int touchLayoutSelectedItem = -1;
+static int touchLayoutDownX, touchLayoutDownY, touchLayoutLastX, touchLayoutLastY;
+static bool touchLayoutMoved = false;
+
+static SDL_Rect* touchLayoutRect(int item) {
+  extern SDL_Rect dpadRect, aButtonRect, bButtonRect, startButtonRect, selectButtonRect;
+  extern SDL_Rect recButtonRect, delButtonRect, leftStickRect, rightStickRect;
+  SDL_Rect* rects[] = {&dpadRect, &aButtonRect, &bButtonRect, &startButtonRect,
+    &selectButtonRect, &recButtonRect, &delButtonRect, &leftStickRect, &rightStickRect};
+  return item >= 0 && item < 9 ? rects[item] : NULL;
+}
+
+static void touchLayoutShiftDpad(int dx, int dy) {
+  extern SDL_Rect dpadRect, dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect;
+  dpadRect.x += dx; dpadRect.y += dy;
+  SDL_Rect* parts[] = {&dpadUpRect, &dpadDownRect, &dpadLeftRect, &dpadRightRect};
+  for (int i = 0; i < 4; ++i) { parts[i]->x += dx; parts[i]->y += dy; }
+}
+
+static void touchLayoutMoveItem(int item, int dx, int dy) {
+  SDL_Rect* rect = touchLayoutRect(item);
+  if (!rect || rect->w <= 0 || rect->h <= 0) return;
+  int x = rect->x + dx, y = rect->y + dy;
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  if (x + rect->w > physicalW) x = physicalW - rect->w;
+  if (y + rect->h > physicalH) y = physicalH - rect->h;
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  dx = x - rect->x; dy = y - rect->y;
+  if (item == 0) touchLayoutShiftDpad(dx, dy);
+  else { rect->x += dx; rect->y += dy; }
+}
+
+static int touchLayoutOrientation(void) { return physicalH > physicalW ? 0 : 1; }
+
+static void touchLayoutLoadSaved(void) {
+  if (touchLayoutLoaded) return;
+  touchLayoutLoaded = true;
+  for (int o = 0; o < 2; ++o) for (int i = 0; i < 9; ++i)
+    touchLayoutSavedPosition[o][i][0] = touchLayoutSavedPosition[o][i][1] = -1;
+  FILE* file = fopen("touch-layout.txt", "r");
+  if (!file) return;
+  char magic[32] = {};
+  int version = 0, mask = 0;
+  if (fscanf(file, "%31s %d", magic, &version) == 2 &&
+      strcmp(magic, "CCT_TOUCH_LAYOUT") == 0 && version == 1 &&
+      fscanf(file, "%d", &mask) == 1) {
+    for (int item = 0; item < 9; ++item) touchLayoutVisible[item] = (mask & (1 << item)) != 0;
+    for (int o = 0; o < 2; ++o) {
+      char tag[8] = {};
+      if (fscanf(file, "%7s", tag) != 1 || tag[0] != (o == 0 ? 'P' : 'L')) break;
+      for (int i = 0; i < 9; ++i)
+        if (fscanf(file, "%d %d", &touchLayoutSavedPosition[o][i][0],
+                   &touchLayoutSavedPosition[o][i][1]) != 2) break;
+    }
+  }
+  fclose(file);
+}
+
+static void touchLayoutApplySaved(void) {
+  touchLayoutLoadSaved();
+  const int orientation = touchLayoutOrientation();
+  for (int item = 0; item < 9; ++item) {
+    SDL_Rect* rect = touchLayoutRect(item);
+    const int nx = touchLayoutSavedPosition[orientation][item][0];
+    const int ny = touchLayoutSavedPosition[orientation][item][1];
+    if (!rect || rect->w <= 0 || rect->h <= 0 || nx < 0 || ny < 0) continue;
+    const int x = nx * physicalW / 10000;
+    const int y = ny * physicalH / 10000;
+    touchLayoutMoveItem(item, x - rect->x, y - rect->y);
+  }
+}
+
+static int touchLayoutWriteSaved(void) {
+  touchLayoutLoadSaved();
+  const int orientation = touchLayoutOrientation();
+  for (int item = 0; item < 9; ++item) {
+    SDL_Rect* rect = touchLayoutRect(item);
+    if (!rect || rect->w <= 0 || rect->h <= 0) continue;
+    touchLayoutSavedPosition[orientation][item][0] = rect->x * 10000 / (physicalW ? physicalW : 1);
+    touchLayoutSavedPosition[orientation][item][1] = rect->y * 10000 / (physicalH ? physicalH : 1);
+  }
+  int mask = 0;
+  for (int item = 0; item < 9; ++item) if (touchLayoutVisible[item]) mask |= 1 << item;
+  FILE* file = fopen("touch-layout.txt", "w");
+  if (!file) return 1;
+  fprintf(file, "CCT_TOUCH_LAYOUT 1\n%d\n", mask);
+  for (int o = 0; o < 2; ++o) {
+    fprintf(file, "%c", o == 0 ? 'P' : 'L');
+    for (int i = 0; i < 9; ++i)
+      fprintf(file, " %d %d", touchLayoutSavedPosition[o][i][0], touchLayoutSavedPosition[o][i][1]);
+    fputc('\n', file);
+  }
+  int failed = ferror(file);
+  if (fclose(file) != 0) failed = 1;
+  return failed ? 1 : 0;
+}
+
+static void touchLayoutApplySessionRects(const SDL_Rect* rects) {
+  extern SDL_Rect dpadRect, dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect;
+  extern SDL_Rect aButtonRect, bButtonRect, startButtonRect, selectButtonRect;
+  extern SDL_Rect recButtonRect, delButtonRect, leftStickRect, rightStickRect;
+  SDL_Rect* all[] = {&dpadRect, &dpadUpRect, &dpadDownRect, &dpadLeftRect, &dpadRightRect,
+    &aButtonRect, &bButtonRect, &startButtonRect, &selectButtonRect,
+    &recButtonRect, &delButtonRect, &leftStickRect, &rightStickRect};
+  for (int i = 0; i < 13; ++i) *all[i] = rects[i];
+}
+
+static void layoutVirtualPad(void);
+#endif
 #endif
 static int charW;
 static int charH;
@@ -368,7 +491,116 @@ static void layoutVirtualPad(void) {
       y + layoutActionSize * 2 + gap * 3 + smallH, layoutActionSize, smallH};
     recButtonRect = delButtonRect = leftStickRect = rightStickRect = (SDL_Rect){0, 0, 0, 0};
   }
+#if defined(ANDROID_BUILD)
+  if (!touchLayoutSuppressSaved) touchLayoutApplySaved();
+#endif
 }
+#endif
+
+#if defined(ANDROID_BUILD) && defined(TOUCH_INPUT)
+void gfxTouchLayoutReloadSaved(void) {
+  // gfxSetup computes the first layout before Android changes into its
+  // private/selected workspace. Reload now so saved positions are read from
+  // the same directory as the project and autosave files.
+  touchLayoutLoaded = false;
+  touchLayoutLoadSaved();
+  layoutVirtualPad();
+  isDirty = 1;
+}
+
+void gfxTouchLayoutBegin(void) {
+  extern SDL_Rect dpadRect, dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect;
+  extern SDL_Rect aButtonRect, bButtonRect, startButtonRect, selectButtonRect;
+  extern SDL_Rect recButtonRect, delButtonRect, leftStickRect, rightStickRect;
+  SDL_Rect* all[] = {&dpadRect, &dpadUpRect, &dpadDownRect, &dpadLeftRect, &dpadRightRect,
+    &aButtonRect, &bButtonRect, &startButtonRect, &selectButtonRect,
+    &recButtonRect, &delButtonRect, &leftStickRect, &rightStickRect};
+  for (int i = 0; i < 13; ++i) touchLayoutSessionRects[i] = *all[i];
+  for (int i = 0; i < 9; ++i) touchLayoutSessionVisible[i] = touchLayoutVisible[i];
+  touchLayoutSessionActive = true;
+  touchLayoutSelectedItem = -1;
+  isDirty = 1;
+}
+
+int gfxTouchLayoutCommit(void) {
+  const int result = touchLayoutWriteSaved();
+  if (!result) touchLayoutSessionActive = false;
+  isDirty = 1;
+  return result;
+}
+
+void gfxTouchLayoutCancel(void) {
+  if (touchLayoutSessionActive) {
+    touchLayoutApplySessionRects(touchLayoutSessionRects);
+    for (int i = 0; i < 9; ++i) touchLayoutVisible[i] = touchLayoutSessionVisible[i];
+  }
+  touchLayoutSessionActive = false;
+  touchLayoutSelectedItem = -1;
+  isDirty = 1;
+}
+
+void gfxTouchLayoutResetAndSave(void) {
+  for (int i = 0; i < 9; ++i) touchLayoutVisible[i] = true;
+  for (int o = 0; o < 2; ++o) for (int i = 0; i < 9; ++i)
+    touchLayoutSavedPosition[o][i][0] = touchLayoutSavedPosition[o][i][1] = -1;
+  touchLayoutSuppressSaved = true;
+  layoutVirtualPad();
+  touchLayoutSuppressSaved = false;
+  touchLayoutSessionActive = false;
+  touchLayoutWriteSaved();
+  isDirty = 1;
+}
+
+int gfxTouchLayoutHitTest(int x, int y) {
+  // D-pad is deliberately one draggable object, never four independent keys.
+  for (int item = 0; item < 9; ++item) {
+    SDL_Rect* rect = touchLayoutRect(item);
+    if (!rect || rect->w <= 0 || rect->h <= 0) continue;
+    if (x >= rect->x && x < rect->x + rect->w && y >= rect->y && y < rect->y + rect->h)
+      return item;
+  }
+  return -1;
+}
+
+void gfxTouchLayoutEditTouchDown(int x, int y) {
+  touchLayoutSelectedItem = gfxTouchLayoutHitTest(x, y);
+  touchLayoutDownX = touchLayoutLastX = x;
+  touchLayoutDownY = touchLayoutLastY = y;
+  touchLayoutMoved = false;
+}
+
+void gfxTouchLayoutEditTouchMove(int x, int y) {
+  if (touchLayoutSelectedItem < 0) return;
+  const int threshold = 8;
+  if (!touchLayoutMoved && abs(x - touchLayoutDownX) < threshold &&
+      abs(y - touchLayoutDownY) < threshold) return;
+  touchLayoutMoved = true;
+  touchLayoutMoveItem(touchLayoutSelectedItem, x - touchLayoutLastX, y - touchLayoutLastY);
+  touchLayoutLastX = x; touchLayoutLastY = y;
+  isDirty = 1;
+}
+
+void gfxTouchLayoutEditTouchUp(void) {
+  if (touchLayoutSelectedItem >= 0 && !touchLayoutMoved)
+    touchLayoutVisible[touchLayoutSelectedItem] = !touchLayoutVisible[touchLayoutSelectedItem];
+  touchLayoutSelectedItem = -1;
+  isDirty = 1;
+}
+
+int gfxTouchLayoutIsVisible(int item) {
+  return item >= 0 && item < 9 ? (touchLayoutVisible[item] ? 1 : 0) : 0;
+}
+#else
+void gfxTouchLayoutReloadSaved(void) {}
+void gfxTouchLayoutBegin(void) {}
+int gfxTouchLayoutCommit(void) { return 1; }
+void gfxTouchLayoutCancel(void) {}
+void gfxTouchLayoutResetAndSave(void) {}
+int gfxTouchLayoutHitTest(int, int) { return -1; }
+void gfxTouchLayoutEditTouchDown(int, int) {}
+void gfxTouchLayoutEditTouchMove(int, int) {}
+void gfxTouchLayoutEditTouchUp(void) {}
+int gfxTouchLayoutIsVisible(int) { return 1; }
 #endif
 
 static SDL_Surface* loadBMP(const char* path) {
@@ -1863,6 +2095,17 @@ static void drawButton(SDL_Rect* rect, const uint8_t* iconData, int btnIndex) {
   }
 }
 
+#ifdef ANDROID_BUILD
+static void drawTouchEditPlaceholder(SDL_Rect* rect, const char* label, int selected) {
+  if (!rect || rect->w <= 0 || rect->h <= 0) return;
+  const int color = selected ? appSettings.colorScheme.warning : appSettings.colorScheme.textInfo;
+  SDL_SetRenderDrawColor(renderer, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff, 255);
+  SDL_RenderDrawRect(renderer, rect);
+  drawTrackerLabel(label, rect->x + rect->w / 2,
+    rect->y + rect->h / 2 - charH / 2, color);
+}
+#endif
+
 static void drawDpad(void) {
   extern SDL_Rect dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect;
   const ColorScheme& colors = appSettings.colorScheme;
@@ -1954,47 +2197,70 @@ static void clearHUDBackground(void) {
 void gfxDrawHUD(void) {
 #ifdef TOUCH_INPUT
   extern int vpadEnabled;
+  extern int vpadEditMode;
   extern SDL_Rect dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect, dpadRect;
   extern SDL_Rect aButtonRect, bButtonRect, startButtonRect, selectButtonRect;
 #ifdef ANDROID_BUILD
   extern SDL_Rect recButtonRect, delButtonRect, leftStickRect, rightStickRect;
 #endif
 
-  if (!vpadEnabled) {
-    return;
-  }
+  if (!vpadEnabled && !vpadEditMode) return;
 
 #ifdef ANDROID_BUILD
-  // The tracker is a centered 640x480 canvas; controls are a physical overlay,
-  // matching the Web controls placed outside that canvas.
+  // The fixed 4:3 tracker viewport remains unchanged. This thin outline makes
+  // its edge visible without adding a filled frame or changing its aspect.
   useWindowPixels();
   clearHUDBackground();
+  const SDL_Rect canvas = getTrackerViewport();
+  SDL_SetRenderDrawColor(renderer, (appSettings.colorScheme.textInfo >> 16) & 0xff,
+    (appSettings.colorScheme.textInfo >> 8) & 0xff, appSettings.colorScheme.textInfo & 0xff, 255);
+  SDL_Rect outline = {canvas.x, canvas.y, canvas.w - 1, canvas.h - 1};
+  SDL_RenderDrawRect(renderer, &outline);
 #endif
 
+#ifdef ANDROID_BUILD
+  if (vpadEditMode) {
+    // In edit mode every control remains visible as a target. A tap toggles
+    // its visibility; dragging moves it. Hidden targets are outline-only.
+    if (gfxTouchLayoutIsVisible(0)) drawDpad();
+    else drawTouchEditPlaceholder(&dpadRect, "D-PAD", touchLayoutSelectedItem == 0);
+    if (gfxTouchLayoutIsVisible(1)) drawButton(&aButtonRect, icon_a, 4);
+    else drawTouchEditPlaceholder(&aButtonRect, "A", touchLayoutSelectedItem == 1);
+    if (gfxTouchLayoutIsVisible(2)) drawButton(&bButtonRect, icon_b, 5);
+    else drawTouchEditPlaceholder(&bButtonRect, "B", touchLayoutSelectedItem == 2);
+    if (gfxTouchLayoutIsVisible(3)) drawButton(&startButtonRect, icon_start, 6);
+    else drawTouchEditPlaceholder(&startButtonRect, "START", touchLayoutSelectedItem == 3);
+    if (gfxTouchLayoutIsVisible(4)) drawButton(&selectButtonRect, icon_select, 7);
+    else drawTouchEditPlaceholder(&selectButtonRect, "SELECT", touchLayoutSelectedItem == 4);
+    if (physicalH > physicalW) {
+      if (gfxTouchLayoutIsVisible(5)) drawButton(&recButtonRect, icon_rec, 8);
+      else drawTouchEditPlaceholder(&recButtonRect, "REC", touchLayoutSelectedItem == 5);
+      if (gfxTouchLayoutIsVisible(6)) drawButton(&delButtonRect, icon_del, 9);
+      else drawTouchEditPlaceholder(&delButtonRect, "DEL", touchLayoutSelectedItem == 6);
+      if (gfxTouchLayoutIsVisible(7)) drawStick(&leftStickRect, 0);
+      else drawTouchEditPlaceholder(&leftStickRect, "L-STICK", touchLayoutSelectedItem == 7);
+      if (gfxTouchLayoutIsVisible(8)) drawStick(&rightStickRect, 2);
+      else drawTouchEditPlaceholder(&rightStickRect, "R-STICK", touchLayoutSelectedItem == 8);
+    }
+    return;
+  }
+  if (gfxTouchLayoutIsVisible(0)) drawDpad();
+  if (gfxTouchLayoutIsVisible(1)) drawButton(&aButtonRect, icon_a, 4);
+  if (gfxTouchLayoutIsVisible(2)) drawButton(&bButtonRect, icon_b, 5);
+  if (gfxTouchLayoutIsVisible(3)) drawButton(&startButtonRect, icon_start, 6);
+  if (gfxTouchLayoutIsVisible(4)) drawButton(&selectButtonRect, icon_select, 7);
+  if (physicalH > physicalW) {
+    if (gfxTouchLayoutIsVisible(5)) drawButton(&recButtonRect, icon_rec, 8);
+    if (gfxTouchLayoutIsVisible(6)) drawButton(&delButtonRect, icon_del, 9);
+    if (gfxTouchLayoutIsVisible(7)) drawStick(&leftStickRect, 0);
+    if (gfxTouchLayoutIsVisible(8)) drawStick(&rightStickRect, 2);
+  }
+#else
   drawDpad();
-  #ifdef ANDROID_BUILD
-  drawButton(&aButtonRect, icon_a, 4);
-  drawButton(&bButtonRect, icon_b, 5);
-  drawButton(&startButtonRect, icon_start, 6);
-  drawButton(&selectButtonRect, icon_select, 7);
-  #else
   drawButton(&aButtonRect, icon_edit, 4);
   drawButton(&bButtonRect, icon_opt, 5);
   drawButton(&startButtonRect, icon_play, 6);
   drawButton(&selectButtonRect, icon_shift, 7);
-  #endif
-#ifdef ANDROID_BUILD
-  if (physicalH > physicalW) {
-    drawButton(&recButtonRect, icon_rec, 8);
-    drawButton(&delButtonRect, icon_del, 9);
-    const int separatorY = (selectButtonRect.y + selectButtonRect.h + leftStickRect.y) / 2;
-    SDL_SetRenderDrawColor(renderer, (appSettings.colorScheme.textInfo >> 16) & 0xff,
-      (appSettings.colorScheme.textInfo >> 8) & 0xff, appSettings.colorScheme.textInfo & 0xff, 255);
-    SDL_RenderDrawLine(renderer, dpadRect.x, separatorY,
-      physicalW - dpadRect.x - 1, separatorY);
-    drawStick(&leftStickRect, 0);
-    drawStick(&rightStickRect, 2);
-  }
 #endif
 #endif
 }

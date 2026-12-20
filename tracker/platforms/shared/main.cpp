@@ -7,6 +7,9 @@
 #include "corelib_mainloop.h"
 #include "app.h"
 #include "common.h"
+#ifdef ANDROID_BUILD
+#include "../../src/screens/screens.h"
+#endif
 #include "startup_timing.h"
 #if defined(MACOS_BUILD) || defined(SNDSTATION_BUILD) || defined(PS4_BUILD)
 #include "corelib_assets.h"
@@ -36,7 +39,22 @@ int main(int argv, char** args) {
     if (gfxSetup(&appSettings.screenWidth, &appSettings.screenHeight) != 0) return 1;
   }
 
+#ifdef ANDROID_BUILD
+  // Establish the app workspace before appContinueProject() reads the
+  // autosave or bundled demo. The SDL loop also calls assetsInit(), which is
+  // safe here and keeps the other platform startup paths unchanged.
+  if (assetsInit() != 0) return 1;
+  gfxTouchLayoutReloadSaved();
+#endif
+
   appSetup();
+#ifdef ANDROID_BUILD
+  // Fast startup: continue the most recent project (or load the bundled demo
+  // on first launch) without rendering the animated title/menu. If recovery
+  // detects a damaged autosave, remain on the title recovery screen so the
+  // user can choose OPEN or NEW without overwriting the damaged file.
+  if (appContinueProject() == 0) screenSetup(&screenSong, 0);
+#endif
   mainLoopRun(appDraw, appOnEvent);
 #ifndef WEB_BUILD
   appCleanup();

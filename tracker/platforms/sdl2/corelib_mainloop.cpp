@@ -1,5 +1,6 @@
 #include "corelib_mainloop.h"
 #include <stdint.h>
+#include <atomic>
 #include <stdlib.h>
 #include <string.h>
 #include <SDL2/SDL.h>
@@ -249,6 +250,12 @@ static void initGamepad(void) {
 #ifdef TOUCH_INPUT
 // Virtual gamepad state
 int vpadEnabled = 0;
+int vpadEditMode = 0;
+#ifdef ANDROID_BUILD
+static std::atomic<int> touchLayoutEditorActive(0);
+static std::atomic<int> touchLayoutEditorStartRequested(0);
+static std::atomic<int> touchLayoutDecision(0);
+#endif
 SDL_Rect dpadRect, aButtonRect, bButtonRect, startButtonRect, selectButtonRect;
 SDL_Rect dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect;
 SDL_Rect recButtonRect, delButtonRect, leftStickRect, rightStickRect;
@@ -279,14 +286,15 @@ static int isPointInRect(int x, int y, SDL_Rect* rect) {
 }
 
 static int getTouchButton(int x, int y) {
-  if (!vpadEnabled) return -1;
-  if (isPointInRect(x, y, &dpadRect)) {
+  if (!vpadEnabled || vpadEditMode) return -1;
+  if (gfxTouchLayoutIsVisible(0) && isPointInRect(x, y, &dpadRect)) {
     const int dx = x - (dpadRect.x + dpadRect.w / 2);
     const int dy = y - (dpadRect.y + dpadRect.h / 2);
     if (abs(dx) > abs(dy)) return dx < 0 ? 2 : 3;
     return dy < 0 ? 0 : 1;
   }
   for (int i = 4; i < (int)(sizeof(buttons) / sizeof(buttons[0])); i++) {
+    if (!gfxTouchLayoutIsVisible(i - 3)) continue;
     if ((i == 4 || i == 5) && buttons[i].rect->w > 0) {
       const int cx = buttons[i].rect->x + buttons[i].rect->w / 2;
       const int cy = buttons[i].rect->y + buttons[i].rect->h / 2;
@@ -316,6 +324,30 @@ static int SDLCALL preserveRawTouchCoordinates(void*, SDL_Event* event) {
 }
 #endif
 #endif
+
+void mainLoopStartTouchLayoutEditor(void) {
+#if defined(ANDROID_BUILD) && defined(TOUCH_INPUT)
+  if (!vpadEditMode)
+    touchLayoutEditorStartRequested.store(1, std::memory_order_release);
+#endif
+}
+
+int mainLoopIsTouchLayoutEditing(void) {
+#if defined(ANDROID_BUILD) && defined(TOUCH_INPUT)
+  return touchLayoutEditorActive.load(std::memory_order_acquire);
+#else
+  return 0;
+#endif
+}
+
+void mainLoopPostTouchLayoutDecision(int decision) {
+#if defined(ANDROID_BUILD) && defined(TOUCH_INPUT)
+  if (decision >= 1 && decision <= 3)
+    touchLayoutDecision.store(decision, std::memory_order_release);
+#else
+  (void)decision;
+#endif
+}
 
 void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData)) {
   uint32_t start;
@@ -360,6 +392,7 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
   } gesture = {};
 #ifdef ANDROID_BUILD
   struct StickFinger { SDL_FingerID fingerId; } stickFingers[2] = {{-1}, {-1}};
+  SDL_FingerID layoutEditFinger = (SDL_FingerID)-1;
 #endif
 #ifndef ANDROID_BUILD
   int mouseTouchButton = -1;
@@ -377,6 +410,7 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
     numActiveFingers = 0;
     gesture.active = 0;
 #ifdef ANDROID_BUILD
+    layoutEditFinger = (SDL_FingerID)-1;
     int hadStick = stickFingers[0].fingerId != -1 || stickFingers[1].fingerId != -1;
     stickFingers[0].fingerId = stickFingers[1].fingerId = -1;
     for (int i = 0; i < 4; ++i) vpadStickAxes[i] = 0.0f;
@@ -410,6 +444,7 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
   auto stickAt = [&](int x, int y) {
     SDL_Rect* pads[] = {&leftStickRect, &rightStickRect};
     for (int i = 0; i < 2; ++i) {
+      if (!gfxTouchLayoutIsVisible(i + 7)) continue;
       SDL_Rect* pad = pads[i];
       int cx = pad->x + pad->w / 2, cy = pad->y + pad->h / 2, r = pad->w / 2;
       int dx = x - cx, dy = y - cy;
@@ -448,6 +483,37 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
   unsigned profileFrames = 0;
 #endif
   while (1) {
+#ifdef ANDROID_BUILD
+    if (touchLayoutEditorStartRequested.exchange(0, std::memory_order_acq_rel) &&
+        !vpadEditMode) {
+      // If the editor was opened by tapping the on-screen A button, release
+      // that initiating press before disabling normal touch-button handling.
+      releaseFingers();
+      gfxTouchLayoutBegin();
+      vpadEditMode = 1;
+      touchLayoutEditorActive.store(1, std::memory_order_release);
+      eventData.type = MainLoopEvent::fullRedraw;
+      eventData.data.value = 0;
+      onEvent(eventData);
+    }
+    const int layoutDecision = touchLayoutDecision.exchange(0, std::memory_order_acq_rel);
+    if (vpadEditMode && layoutDecision) {
+      if (layoutDecision == 1) {
+        if (gfxTouchLayoutCommit() == 0) {
+          vpadEditMode = 0;
+          touchLayoutEditorActive.store(0, std::memory_order_release);
+        }
+      } else if (layoutDecision == 2) {
+        gfxTouchLayoutCancel();
+        vpadEditMode = 0;
+        touchLayoutEditorActive.store(0, std::memory_order_release);
+      }
+      // Decision 3 closes the Android dialog without ending the edit session.
+      eventData.type = MainLoopEvent::fullRedraw;
+      eventData.data.value = 0;
+      onEvent(eventData);
+    }
+#endif
 #ifdef SNDSTATION_BUILD
     sndstationVolumePoll();
     if (sndstationVolumeExitRequested()) {
@@ -711,6 +777,13 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
         int dx, dy;
         touchPosition(event.tfinger, &dx, &dy);
 #ifdef ANDROID_BUILD
+        if (vpadEditMode) {
+          if (layoutEditFinger == (SDL_FingerID)-1) {
+            layoutEditFinger = event.tfinger.fingerId;
+            gfxTouchLayoutEditTouchDown(dx, dy);
+          }
+          continue;
+        }
         int stick = stickAt(dx, dy);
         if (stick >= 0 && stickFingers[stick].fingerId == -1) {
           int hadStick = stickFingers[0].fingerId != -1 || stickFingers[1].fingerId != -1;
@@ -751,6 +824,10 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
         int x, y;
         touchPosition(event.tfinger, &x, &y);
 #ifdef ANDROID_BUILD
+        if (vpadEditMode) {
+          if (layoutEditFinger == event.tfinger.fingerId) gfxTouchLayoutEditTouchMove(x, y);
+          continue;
+        }
         int stick = -1;
         for (int i = 0; i < 2; ++i) if (stickFingers[i].fingerId == event.tfinger.fingerId) stick = i;
         if (stick >= 0) {
@@ -809,6 +886,15 @@ void mainLoopRun(void (*draw)(void), void (*onEvent)(MainLoopEventData eventData
       }
       }
       else if (event.type == SDL_FINGERUP) {
+#ifdef ANDROID_BUILD
+        if (vpadEditMode) {
+          if (layoutEditFinger == event.tfinger.fingerId) {
+            gfxTouchLayoutEditTouchUp();
+            layoutEditFinger = (SDL_FingerID)-1;
+          }
+          continue;
+        }
+#endif
         for (int i = 0; i < numActiveFingers; i++) {
           if (activeFingers[i].fingerId == event.tfinger.fingerId) {
             int buttonIndex = activeFingers[i].buttonIndex;
