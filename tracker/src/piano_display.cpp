@@ -62,107 +62,75 @@ uint16_t monitorPianoNotes(void) {
 }
 
 static void drawPiano() {
-  // The old five-column bitmap was drawn flush against the right edge.  Use a
-  // six-column backing bitmap and offset the keyboard itself by a quarter
-  // character: this moves the visible keys left by about 3/4 of a character
-  // while keeping their original five-character width.
-  constexpr int col = 34, columns = 6;
+  constexpr int col = 34, columns = 5;
   constexpr int row = 12, rows = 3;
   if (!sized(piano, columns, rows)) return;
-
   const auto cs = appSettings.colorScheme;
-  const int bitmapWidth = piano->widthPixels;
-  const int bitmapHeight = piano->heightPixels;
-  const int charWidth = gfxGetCharWidth();
-  const int keyboardLeft = charWidth / 4;
-  const int keyboardWidth = 5 * charWidth;
-  if (keyboardWidth <= 0 || keyboardLeft + keyboardWidth > bitmapWidth) return;
-
-  // Keep the compact keyboard proportions from the reference image.  The
-  // geometry is rasterized at the final display resolution, so every outline
-  // has the same pixel thickness instead of stretching a 32x9 source grid.
-  const int keyboardHeight = std::max(1, keyboardWidth * 2 / 5);
-  const int top = std::max(0, (bitmapHeight - keyboardHeight) / 2 + 2);
-  if (top + keyboardHeight > bitmapHeight) return;
-  const int stroke = std::max(1, std::min(2, keyboardHeight / 17));
-  const int whiteDividerTop = keyboardHeight * 56 / 100;
-  const int blackBottom = keyboardHeight * 67 / 100;
-  const int blackWidth = std::max(stroke * 2 + 1, (keyboardWidth / 7) * 55 / 100);
+  const int w = piano->widthPixels;
+  const int scale = 2 * gfxGetCharHeight() / (pianoHeight + 5);
+  if (scale < 1) return;
+  const int drawnWidth = std::min(w, pianoWidth * scale);
+  const int left = (w - drawnWidth) / 2;
+  const int stroke = std::max(1, scale / 2);
+  const int top = stroke + (piano->heightPixels - (pianoHeight + 2) * scale - stroke) / 2;
   const uint16_t playing = monitorPianoNotes();
-
-  static const int whitePitch[7] = {0, 2, 4, 5, 7, 9, 11};
-  static const int blackBoundary[5] = {1, 2, 4, 5, 6};
-  static const int blackPitch[5] = {1, 3, 6, 8, 10};
-  const int colors[5] = {
-    cs.textValue, cs.textValue, cs.background, cs.textInfo, cs.textInfo
-  };
-
   gfxSetBgColor(cs.background);
   gfxClearRect(col, row, columns, rows);
-
-  // Draw separate palette/alpha passes to preserve the existing inactive and
-  // playing-note appearance.  Only the geometry changes; pitch detection and
-  // playback monitoring remain untouched.
+  // Keep the chunky outer frame; internal strokes are half as thick.
+  // Draw at whole screen pixels so the thin dividers remain crisp.
+  const int strokeX = std::max(1, drawnWidth / (pianoWidth * 2));
+  // Match ordinary Song values for the outline and waveforms for lit notes.
+  const int colors[] = {cs.textValue, cs.textValue, cs.background, cs.textInfo, cs.textInfo};
   for (int layer = 0; layer < 5; ++layer) {
     gfxBitmapClear(piano);
-    for (int y = 0; y < keyboardHeight; ++y) {
-      for (int x = 0; x < keyboardWidth; ++x) {
-        const bool outerFrame =
-          x < stroke || x >= keyboardWidth - stroke ||
-          y < stroke || y >= keyboardHeight - stroke;
-
-        int pitch = -1;
-        bool black = false;
-        bool outline = outerFrame;
-
-        // Black keys sit over the joins between the corresponding white keys.
-        // Their widths and side strokes are calculated in final pixels, so
-        // they remain consistent at every supported font resolution.
-        for (int key = 0; key < 5; ++key) {
-          const int boundary = blackBoundary[key] * keyboardWidth / 7;
-          const int left = boundary - blackWidth / 2;
-          const int right = left + blackWidth;
-          if (x >= left && x < right && y >= stroke && y <= blackBottom) {
-            black = true;
-            pitch = blackPitch[key];
-            outline = outerFrame || x < left + stroke || x >= right - stroke ||
-              y >= blackBottom - stroke + 1;
-            break;
-          }
+    for (int py = -stroke; py < (pianoHeight + 2) * scale; ++py)
+      for (int px = 0; px < drawnWidth; ++px) {
+        const int x = px * pianoWidth / drawnWidth;
+        // Raise a cap above each accidental, restoring its two-pixel border
+        // without covering the raised key interior or thickening dividers.
+        if (py < 0) {
+          int pitch = pianoPitchAtNative(x, 1);
+          bool accidental = pitch == 1 || pitch == 3 || pitch == 6 || pitch == 8 || pitch == 10;
+          if (layer == 0 && accidental) piano->data[(top + py) * w + left + px] = 255;
+          continue;
         }
-
-        if (!black) {
-          const int whiteKey = std::min(6, x * 7 / keyboardWidth);
-          pitch = whitePitch[whiteKey];
-          if (y >= whiteDividerTop) {
-            for (int divider = 1; divider < 7; ++divider) {
-              const int boundary = divider * keyboardWidth / 7;
-              if (x >= boundary - stroke / 2 && x < boundary + (stroke + 1) / 2) {
-                outline = true;
-                break;
-              }
-            }
-          }
+        // Extend two interior bands, leaving every horizontal stroke intact.
+        int sourceY = py;
+        if (sourceY >= 7 * scale) sourceY = std::max(7 * scale - 1, sourceY - scale);
+        if (sourceY >= 3 * scale) sourceY = std::max(3 * scale - 1, sourceY - scale);
+        int y = sourceY / scale;
+        bool frame = x == 0 || x == pianoWidth - 1 || y == 0 || y == pianoHeight - 1;
+        int pitch = pianoPitchAtNative(x, y);
+        const int upperPitch = pianoPitchAtNative(x, 1);
+        const bool accidentalColumn = upperPitch == 1 || upperPitch == 3 ||
+          upperPitch == 6 || upperPitch == 8 || upperPitch == 10;
+        // Accidentals reach one stroke into the top frame and one block lower.
+        const int accidentalBottom = 7 * scale;
+        bool black = accidentalColumn && py >= scale - stroke && py < accidentalBottom;
+        if (black) {
+          pitch = upperPitch;
+          frame = false;
         }
-
-        if (pitch < 0) continue;
-        const bool active = (playing & (1u << pitch)) != 0;
-        const int targetLayer = active ? (black ? 4 : 3) : (black ? 2 : 1);
+        // Reclaim the right side of each formerly thick natural-key divider.
+        if (!frame && pitch < 0 && (px * pianoWidth) % drawnWidth >= strokeX * pianoWidth)
+          pitch = pianoPitchAtNative(x + 1, y);
+        bool outline = frame || pitch < 0 || (black &&
+          (pianoPitchAtNative((px - strokeX) * pianoWidth / drawnWidth, 1) != pitch ||
+           pianoPitchAtNative((px + strokeX) * pianoWidth / drawnWidth, 1) != pitch ||
+           py >= accidentalBottom - stroke));
         int alpha = 255;
-
-        if (outline) {
-          if (layer != 0) continue;
+        if (layer == 0) {
+          if (!outline) continue;
         } else {
-          if (layer != targetLayer) continue;
-          // Retain the subtle lower white-key shade used by the original
-          // display while keeping the key outlines uniformly thin.
-          if (!active && !black && y >= keyboardHeight * 70 / 100) alpha = 12;
-          else if (!active && !black) alpha = 24;
+          if (outline) continue;
+          bool active = playing & (1u << pitch);
+          if (layer != 1 + (active ? 2 : 0) + (black ? 1 : 0)) continue;
+          bool shadow = black ? py >= accidentalBottom - stroke - scale : y >= 6;
+          // Pressed keys use the waveform color at full intensity, edge to edge.
+          if (!active && !black) alpha = shadow ? 12 : 24;
         }
-
-        piano->data[(top + y) * bitmapWidth + keyboardLeft + x] = alpha;
+        piano->data[(top + py) * w + left + px] = alpha;
       }
-    }
     gfxSetFgColor(colors[layer]);
     gfxDrawBitmap(piano, col, row);
   }
