@@ -17,7 +17,8 @@ static void colorThemeDrawField(int col, int row, CellState state);
 static int colorThemeOnEdit(int col, int row, CellEditAction action);
 static void fullRedraw(void);
 
-// One row per colour, then the theme name and the Save/Load/Reset buttons.
+// The editor has 18 logical rows, while the tracker viewport shows 16 rows.
+// The last two rows therefore scroll into view using the normal screen layout.
 enum { kColorRows = 16, kNameRow = kColorRows, kButtonRow = kColorRows + 1 };
 
 static ScreenData screenColorThemeData = {
@@ -44,6 +45,11 @@ static ScreenData screenColorThemeData = {
   .isCellValid = NULL,
   .getLoopRange = NULL,
 };
+
+static int colorThemeVisibleY(int row) {
+  return row - screenColorThemeData.topRow + 2;
+}
+
 static char lastThemeSelection[PATH_LENGTH + 1];
 
 static int isCharEdit = 0;
@@ -167,43 +173,58 @@ void colorThemeDrawStatic(void) {
 
   gfxSetFgColor(cs.textLabel);
   gfxPrint(17, 1, "R  G  B");
-  gfxPrint(0, 18, "Theme name");
+
+  // Keep the helper line below the 16-row viewport. The actual theme name
+  // and action buttons are ordinary rows and scroll into the viewport.
+  gfxSetFgColor(cs.textInfo);
+  if (screenColorThemeData.topRow == 0) {
+    gfxPrint(0, 18, "Scroll down for theme controls");
+  } else if (screenColorThemeData.topRow == 1) {
+    gfxPrint(0, 18, "Down for Save / Load / Reset");
+  } else {
+    gfxPrint(0, 18, "A: activate selected control");
+  }
 }
 
 void colorThemeDrawCursor(int col, int row) {
+  const int y = colorThemeVisibleY(row);
   if (row < kColorRows) {
     if (col == 0) {
-      gfxCursor(17, row + 2, 2); // R column
+      gfxCursor(17, y, 2); // R column
     } else if (col == 1) {
-      gfxCursor(20, row + 2, 2); // G column
+      gfxCursor(20, y, 2); // G column
     } else if (col == 2) {
-      gfxCursor(23, row + 2, 2); // B column
+      gfxCursor(23, y, 2); // B column
     }
   } else if (row == kNameRow) {
-    gfxCursor(17 + col, 18, 1); // Theme name field
+    gfxCursor(17 + col, y, 1); // Theme name field
   } else if (row == kButtonRow) {
     if (col == 0) {
-      gfxCursor(17, 19, 4); // Save
+      gfxCursor(17, y, 4); // Save
     } else if (col == 1) {
-      gfxCursor(22, 19, 4); // Load
+      gfxCursor(22, y, 4); // Load
     } else if (col == 2) {
-      gfxCursor(27, 19, 5); // Reset
+      gfxCursor(27, y, 5); // Reset
     }
   }
 }
 
 void colorThemeDrawRowHeader(int row, CellState state) {
-  if (row < kColorRows) {
-    gfxSetFgColor(appSettings.colorScheme.textLabel);
-    gfxPrint(0, row + 2, colorNames[row]);
+  const int y = colorThemeVisibleY(row);
+  gfxSetFgColor(appSettings.colorScheme.textLabel);
 
-    // Draw color preview as part of row header
+  if (row < kColorRows) {
+    gfxPrint(0, y, colorNames[row]);
+
+    // Draw color preview as part of row header.
     int* colorPtr = getColorPtr(row);
     if (colorPtr) {
       gfxSetBgColor(*colorPtr);
-      gfxPrint(26, row + 2, "   ");
+      gfxPrint(26, y, "   ");
       gfxSetBgColor(appSettings.colorScheme.background);
     }
+  } else if (row == kNameRow) {
+    gfxPrint(0, y, "Theme name");
   }
 }
 
@@ -212,6 +233,8 @@ void colorThemeDrawColHeader(int col, CellState state) {
 
 void colorThemeDrawField(int col, int row, CellState state) {
   gfxSetFgColor(state == CellState::focus ? appSettings.colorScheme.cursor : appSettings.colorScheme.textDefault);
+
+  const int y = colorThemeVisibleY(row);
 
   if (row < kColorRows) {
     int* colorPtr = getColorPtr(row);
@@ -223,24 +246,26 @@ void colorThemeDrawField(int col, int row, CellState state) {
     uint8_t b = color & 0xFF;
 
     if (col == 0) {
-      gfxPrintf(17, row + 2, "%02X", r);
+      gfxPrintf(17, y, "%02X", r);
     } else if (col == 1) {
-      gfxPrintf(20, row + 2, "%02X", g);
+      gfxPrintf(20, y, "%02X", g);
     } else if (col == 2) {
-      gfxPrintf(23, row + 2, "%02X", b);
+      gfxPrintf(23, y, "%02X", b);
     }
-  } else if (row == kNameRow) {
-    // Theme name field
-    gfxClearRect(17, 18, THEME_NAME_LENGTH, 1);
-    gfxPrintf(17, 18, "%s", appSettings.themeName);
+  } else if (row == kNameRow && col == 0) {
+    // Draw the name once, not once for every character cell. The cursor is
+    // rendered separately over the active character position.
+    gfxSetFgColor(appSettings.colorScheme.textDefault);
+    gfxClearRect(17, y, THEME_NAME_LENGTH, 1);
+    gfxPrintf(17, y, "%s", appSettings.themeName);
   } else if (row == kButtonRow) {
-    // Buttons
+    // Save / Load / Reset stay inside the normal content viewport.
     if (col == 0) {
-      gfxPrint(17, 19, "Save");
+      gfxPrint(17, y, "Save");
     } else if (col == 1) {
-      gfxPrint(22, 19, "Load");
+      gfxPrint(22, y, "Load");
     } else if (col == 2) {
-      gfxPrint(27, 19, "Reset");
+      gfxPrint(27, y, "Reset");
     }
   }
 }
