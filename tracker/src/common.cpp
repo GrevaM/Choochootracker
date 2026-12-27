@@ -140,6 +140,9 @@ void initDefaultAppSettings(void) {
   appSettings.colorScheme.cursor = 0xff0f00;
   appSettings.colorScheme.selection = 0xeaeae8;
   appSettings.colorScheme.warning = 0xe45649;
+  appSettings.colorScheme.touchButtons = -1;
+  appSettings.colorScheme.pianoKeys = -1;
+  appSettings.colorScheme.pianoHighlight = -1;
   colorSchemeFillMissing(&appSettings.colorScheme);
 
   // String defaults
@@ -363,6 +366,9 @@ int settingsSave(void) {
   fprintf(file, "colorCursor: 0x%06x\n", appSettings.colorScheme.cursor);
   fprintf(file, "colorSelection: 0x%06x\n", appSettings.colorScheme.selection);
   fprintf(file, "colorWarning: 0x%06x\n", appSettings.colorScheme.warning);
+  fprintf(file, "colorTouchButtons: 0x%06x\n", appSettings.colorScheme.touchButtons);
+  fprintf(file, "colorPianoKeys: 0x%06x\n", appSettings.colorScheme.pianoKeys);
+  fprintf(file, "colorPianoHighlight: 0x%06x\n", appSettings.colorScheme.pianoHighlight);
   fprintf(file, "themeName: %s\n", appSettings.themeName);
   fprintf(file, "projectFilename: %s\n", appSettings.projectFilename);
   fprintf(file, "projectPath: %s\n", appSettings.projectPath);
@@ -407,6 +413,9 @@ int settingsLoad(void) {
 
   // Colours the file doesn't have are filled in after reading it.
   appSettings.colorScheme.textLabel = appSettings.colorScheme.textNames = appSettings.colorScheme.valueBar = -1;
+  appSettings.colorScheme.touchButtons = -1;
+  appSettings.colorScheme.pianoKeys = -1;
+  appSettings.colorScheme.pianoHighlight = -1;
   bool hasClockSource = false;
   bool hasAudioInputEnabled = false;
   while (fgets(lineBuffer, sizeof(lineBuffer), file) != NULL) {
@@ -725,6 +734,12 @@ int settingsLoad(void) {
       sscanf(line + 16, "0x%x", &appSettings.colorScheme.selection);
     } else if (strncmp(line, "colorWarning: ", 14) == 0) {
       sscanf(line + 14, "0x%x", &appSettings.colorScheme.warning);
+    } else if (strncmp(line, "colorTouchButtons: ", 19) == 0) {
+      sscanf(line + 19, "0x%x", &appSettings.colorScheme.touchButtons);
+    } else if (strncmp(line, "colorPianoKeys: ", 16) == 0) {
+      sscanf(line + 16, "0x%x", &appSettings.colorScheme.pianoKeys);
+    } else if (strncmp(line, "colorPianoHighlight: ", 21) == 0) {
+      sscanf(line + 21, "0x%x", &appSettings.colorScheme.pianoHighlight);
     } else if (strncmp(line, "themeName: ", 11) == 0) {
       strncpy(appSettings.themeName, line + 11, 16);
       appSettings.themeName[16] = 0;
@@ -832,6 +847,11 @@ void colorSchemeFillMissing(ColorScheme* scheme) {
   }
   if (scheme->textNames < 0) scheme->textNames = choo ? 0x9fcf8f : scheme->textDefault;
   if (scheme->valueBar < 0) scheme->valueBar = choo ? 0x64d6ff : scheme->cursor;
+  // Older settings and .cth themes do not contain these dedicated colours.
+  // Fall back to the former source colours so they remain visually coherent.
+  if (scheme->touchButtons < 0) scheme->touchButtons = scheme->textInfo;
+  if (scheme->pianoKeys < 0) scheme->pianoKeys = scheme->textValue;
+  if (scheme->pianoHighlight < 0) scheme->pianoHighlight = scheme->textInfo;
 }
 
 void resetToDefaultColors(void) {
@@ -846,6 +866,9 @@ void resetToDefaultColors(void) {
   appSettings.colorScheme.cursor = 0x7ddcff;
   appSettings.colorScheme.selection = 0x00d090;
   appSettings.colorScheme.warning = 0xff4040;
+  appSettings.colorScheme.touchButtons = -1;
+  appSettings.colorScheme.pianoKeys = -1;
+  appSettings.colorScheme.pianoHighlight = -1;
   colorSchemeFillMissing(&appSettings.colorScheme);
 }
 
@@ -866,6 +889,9 @@ int saveTheme(const char* path) {
   fprintf(file, "colorCursor: 0x%06x\n", appSettings.colorScheme.cursor);
   fprintf(file, "colorSelection: 0x%06x\n", appSettings.colorScheme.selection);
   fprintf(file, "colorWarning: 0x%06x\n", appSettings.colorScheme.warning);
+  fprintf(file, "colorTouchButtons: 0x%06x\n", appSettings.colorScheme.touchButtons);
+  fprintf(file, "colorPianoKeys: 0x%06x\n", appSettings.colorScheme.pianoKeys);
+  fprintf(file, "colorPianoHighlight: 0x%06x\n", appSettings.colorScheme.pianoHighlight);
 
   fclose(file);
   return 0;
@@ -880,6 +906,9 @@ int loadTheme(const char* path) {
 
   // Colours the file doesn't have are filled in after reading it.
   appSettings.colorScheme.textLabel = appSettings.colorScheme.textNames = appSettings.colorScheme.valueBar = -1;
+  appSettings.colorScheme.touchButtons = -1;
+  appSettings.colorScheme.pianoKeys = -1;
+  appSettings.colorScheme.pianoHighlight = -1;
   while (fgets(lineBuffer, sizeof(lineBuffer), file) != NULL) {
     char* line = lineBuffer;
     if (strncmp(line, "colorBackground: ", 17) == 0) {
@@ -908,6 +937,12 @@ int loadTheme(const char* path) {
       sscanf(line + 16, "0x%x", &appSettings.colorScheme.selection);
     } else if (strncmp(line, "colorWarning: ", 14) == 0) {
       sscanf(line + 14, "0x%x", &appSettings.colorScheme.warning);
+    } else if (strncmp(line, "colorTouchButtons: ", 19) == 0) {
+      sscanf(line + 19, "0x%x", &appSettings.colorScheme.touchButtons);
+    } else if (strncmp(line, "colorPianoKeys: ", 16) == 0) {
+      sscanf(line + 16, "0x%x", &appSettings.colorScheme.pianoKeys);
+    } else if (strncmp(line, "colorPianoHighlight: ", 21) == 0) {
+      sscanf(line + 21, "0x%x", &appSettings.colorScheme.pianoHighlight);
     }
   }
 

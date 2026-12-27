@@ -80,7 +80,7 @@ static void drawPiano() {
   // Draw at whole screen pixels so the thin dividers remain crisp.
   const int strokeX = std::max(1, drawnWidth / (pianoWidth * 2));
   // Match ordinary Song values for the outline and waveforms for lit notes.
-  const int colors[] = {cs.textValue, cs.textValue, cs.background, cs.textInfo, cs.textInfo};
+  const int colors[] = {cs.pianoKeys, cs.pianoKeys, cs.background, cs.pianoHighlight, cs.pianoHighlight};
   for (int layer = 0; layer < 5; ++layer) {
     gfxBitmapClear(piano);
     for (int py = -stroke; py < (pianoHeight + 2) * scale; ++py)

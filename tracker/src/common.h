@@ -38,6 +38,9 @@ struct ColorScheme {
   int cursor;
   int selection;
   int warning;
+  int touchButtons;    // unified accent for all touchscreen buttons and D-pad
+  int pianoKeys;       // mini piano outline and inactive white keys
+  int pianoHighlight;  // mini piano keys that are currently playing
 };
 
 // Key mapping: 13 actions, three physical inputs each.

@@ -2021,6 +2021,12 @@ static void drawFilledCircle(int cx, int cy, int radius, int color, int alpha) {
 #endif
 }
 
+static int tintColor(int background, int foreground) {
+  return (((((background >> 16) & 0xff) * 3 + ((foreground >> 16) & 0xff)) / 4) << 16) |
+    (((((background >> 8) & 0xff) * 3 + ((foreground >> 8) & 0xff)) / 4) << 8) |
+    ((((background & 0xff) * 3 + (foreground & 0xff)) / 4));
+}
+
 #ifdef ANDROID_BUILD
 static void drawCircleOutline(int cx, int cy, int radius, int color) {
   SDL_SetRenderDrawColor(renderer, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff, 255);
@@ -2047,11 +2053,6 @@ static void drawFilledTriangle(SDL_Point a, SDL_Point b, SDL_Point c, int color)
   SDL_RenderGeometry(renderer, NULL, vertices, 3, NULL, 0);
 }
 
-static int tintColor(int background, int foreground) {
-  return (((((background >> 16) & 0xff) * 3 + ((foreground >> 16) & 0xff)) / 4) << 16) |
-    (((((background >> 8) & 0xff) * 3 + ((foreground >> 8) & 0xff)) / 4) << 8) |
-    ((((background & 0xff) * 3 + (foreground & 0xff)) / 4));
-}
 #endif
 
 static void drawIcon(const uint8_t* iconData, int centerX, int y, int scale, int color) {
@@ -2081,18 +2082,11 @@ static void drawTrackerLabel(const char* text, int centerX, int y, int color) {
 
 static void drawButton(SDL_Rect* rect, const uint8_t* iconData, int btnIndex) {
   const ColorScheme& colors = appSettings.colorScheme;
-  int color = colors.textInfo;       // D-pad
-  if (btnIndex == 4) color = colors.textValue; // A / EDIT
-  if (btnIndex == 5) color = colors.textTitles; // B / OPT
-  if (btnIndex >= 6) color = colors.selection; // SELECT / START
-  if (btnIndex == 8) color = colors.textValue; // REC
-  if (btnIndex == 9) color = colors.textTitles; // DEL
-#ifdef ANDROID_BUILD
-  // Use three theme accents: edit, modifier, then transport/navigation.
-  if (btnIndex == 4) color = colors.warning; // A / EDIT
-  if (btnIndex == 5) color = colors.cursor; // B / OPT
-  if (btnIndex == 6 || btnIndex == 7) color = colors.textInfo;
+  // All touchscreen buttons share one theme colour. The lighter face shade
+  // is derived from it and the theme background to preserve text contrast.
+  const int color = colors.touchButtons;
   const int fill = tintColor(colors.background, color);
+#ifdef ANDROID_BUILD
   const int labelColor = buttonPressed[btnIndex] ? colors.background : color;
   const int cx = rect->x + rect->w / 2;
   const int cy = rect->y + rect->h / 2;
@@ -2125,14 +2119,12 @@ static void drawButton(SDL_Rect* rect, const uint8_t* iconData, int btnIndex) {
   }
   return;
 #endif
-  uint8_t r = (color >> 16) & 0xff;
-  uint8_t g = (color >> 8) & 0xff;
-  uint8_t b = color & 0xff;
-  if (buttonPressed[btnIndex]) { r = (uint8_t)(r * 0.68f); g = (uint8_t)(g * 0.68f); b = (uint8_t)(b * 0.68f); }
-  SDL_SetRenderDrawColor(renderer, r, g, b, 245);
+  const int face = buttonPressed[btnIndex] ? color : fill;
+  SDL_SetRenderDrawColor(renderer, (face >> 16) & 0xff,
+    (face >> 8) & 0xff, face & 0xff, 245);
   SDL_RenderFillRect(renderer, rect);
-  SDL_SetRenderDrawColor(renderer, (colors.background >> 16) & 0xff,
-    (colors.background >> 8) & 0xff, colors.background & 0xff, 255);
+  SDL_SetRenderDrawColor(renderer, (color >> 16) & 0xff,
+    (color >> 8) & 0xff, color & 0xff, 255);
   SDL_RenderDrawRect(renderer, rect);
 
   if (iconData) {
@@ -2143,7 +2135,7 @@ static void drawButton(SDL_Rect* rect, const uint8_t* iconData, int btnIndex) {
     int iconH = ICON_HEIGHT * iconScale;
     int iconX = rect->x + (rect->w - iconW) / 2;
     int iconY = rect->y + (rect->h - iconH) / 2;
-    const int labelColor = btnIndex >= 4 ? colors.background : colors.textDefault;
+    const int labelColor = buttonPressed[btnIndex] ? colors.background : color;
     SDL_SetRenderDrawColor(renderer, (labelColor >> 16) & 0xff,
       (labelColor >> 8) & 0xff, labelColor & 0xff, 255);
     for (int y = 0; y < ICON_HEIGHT; y++) {
@@ -2163,7 +2155,8 @@ static void drawButton(SDL_Rect* rect, const uint8_t* iconData, int btnIndex) {
 #ifdef ANDROID_BUILD
 static void drawTouchEditPlaceholder(SDL_Rect* rect, const char* label, int selected) {
   if (!rect || rect->w <= 0 || rect->h <= 0) return;
-  const int color = selected ? appSettings.colorScheme.warning : appSettings.colorScheme.textInfo;
+  const ColorScheme& colors = appSettings.colorScheme;
+  const int color = selected ? colors.touchButtons : tintColor(colors.background, colors.touchButtons);
   SDL_SetRenderDrawColor(renderer, (color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff, 255);
   SDL_RenderDrawRect(renderer, rect);
   drawTrackerLabel(label, rect->x + rect->w / 2,
@@ -2174,7 +2167,7 @@ static void drawTouchEditPlaceholder(SDL_Rect* rect, const char* label, int sele
 static void drawDpad(void) {
   extern SDL_Rect dpadUpRect, dpadDownRect, dpadLeftRect, dpadRightRect;
   const ColorScheme& colors = appSettings.colorScheme;
-  const int base = colors.textInfo;
+  const int base = colors.touchButtons;
 #ifdef ANDROID_BUILD
   extern SDL_Rect dpadRect;
   const int fill = tintColor(colors.background, base);
@@ -2196,7 +2189,7 @@ static void drawDpad(void) {
       if (i == 2) drawFilledTriangle({dpadRect.x, dpadRect.y}, {dpadRect.x, dpadRect.y + dpadRect.h}, center, base);
       if (i == 3) drawFilledTriangle({dpadRect.x + dpadRect.w, dpadRect.y}, {dpadRect.x + dpadRect.w, dpadRect.y + dpadRect.h}, center, base);
     }
-    drawIcon(androidIcons[i], cx, cy - 8, 2, buttonPressed[i] ? colors.background : colors.textDefault);
+    drawIcon(androidIcons[i], cx, cy - 8, 2, buttonPressed[i] ? colors.background : base);
   }
   return;
 #endif
@@ -2205,7 +2198,7 @@ static void drawDpad(void) {
   int radius = dpadRect.w / 2;
   int cx = dpadRect.x + radius, cy = dpadRect.y + radius;
   drawFilledCircle(cx + 4, cy + 5, radius, shadow, 255);
-  drawFilledCircle(cx, cy, radius, base, 255);
+  drawFilledCircle(cx, cy, radius, tintColor(colors.background, base), 255);
   drawFilledCircle(cx, cy, radius / 4, shadow, 255);
   SDL_Rect* parts[] = {&dpadUpRect, &dpadDownRect, &dpadLeftRect, &dpadRightRect};
   const uint8_t* icons[] = {icon_arrow_up, icon_arrow_down, icon_arrow_left, icon_arrow_right};
@@ -2219,8 +2212,9 @@ static void drawDpad(void) {
     if (scale > 4) scale = 4;
     int x = parts[i]->x + (parts[i]->w - ICON_WIDTH * scale) / 2;
     int y = parts[i]->y + (parts[i]->h - ICON_HEIGHT * scale) / 2;
-    SDL_SetRenderDrawColor(renderer, (colors.textDefault >> 16) & 0xff,
-      (colors.textDefault >> 8) & 0xff, colors.textDefault & 0xff, 255);
+    const int arrowColor = buttonPressed[i] ? colors.background : base;
+    SDL_SetRenderDrawColor(renderer, (arrowColor >> 16) & 0xff,
+      (arrowColor >> 8) & 0xff, arrowColor & 0xff, 255);
     for (int py = 0; py < ICON_HEIGHT; ++py) for (int px = 0; px < ICON_WIDTH; ++px) {
       if (!(icons[i][py * ICON_BYTES_PER_ROW + px / 8] & (1 << (7 - px % 8)))) continue;
       SDL_Rect pixel = {x + px * scale, y + py * scale, scale, scale};

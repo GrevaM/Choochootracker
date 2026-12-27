@@ -18,7 +18,7 @@ static int colorThemeOnEdit(int col, int row, CellEditAction action);
 static void fullRedraw(void);
 
 // One row per colour, then the theme name and the Save/Load/Reset buttons.
-enum { kColorRows = 13, kNameRow = kColorRows, kButtonRow = kColorRows + 1 };
+enum { kColorRows = 16, kNameRow = kColorRows, kButtonRow = kColorRows + 1 };
 
 static ScreenData screenColorThemeData = {
   .rows = kButtonRow + 1,
@@ -109,7 +109,10 @@ static const char* colorNames[] = {
   "Value Bars",
   "Cursor",
   "Selection",
-  "Warning"
+  "Warning",
+  "Touch Buttons",
+  "Piano Keys",
+  "Piano Highlight"
 };
 
 static int* getColorPtr(int row) {
@@ -127,6 +130,9 @@ static int* getColorPtr(int row) {
     case 10: return &appSettings.colorScheme.cursor;
     case 11: return &appSettings.colorScheme.selection;
     case 12: return &appSettings.colorScheme.warning;
+    case 13: return &appSettings.colorScheme.touchButtons;
+    case 14: return &appSettings.colorScheme.pianoKeys;
+    case 15: return &appSettings.colorScheme.pianoHighlight;
     default: return NULL;
   }
 }
@@ -161,7 +167,7 @@ void colorThemeDrawStatic(void) {
 
   gfxSetFgColor(cs.textLabel);
   gfxPrint(17, 1, "R  G  B");
-  gfxPrint(0, 17, "Theme name");
+  gfxPrint(0, 18, "Theme name");
 }
 
 void colorThemeDrawCursor(int col, int row) {
@@ -174,14 +180,14 @@ void colorThemeDrawCursor(int col, int row) {
       gfxCursor(23, row + 2, 2); // B column
     }
   } else if (row == kNameRow) {
-    gfxCursor(17 + col, 17, 1); // Theme name field
+    gfxCursor(17 + col, 18, 1); // Theme name field
   } else if (row == kButtonRow) {
     if (col == 0) {
-      gfxCursor(17, 18, 4); // Save
+      gfxCursor(17, 19, 4); // Save
     } else if (col == 1) {
-      gfxCursor(22, 18, 4); // Load
+      gfxCursor(22, 19, 4); // Load
     } else if (col == 2) {
-      gfxCursor(27, 18, 5); // Reset
+      gfxCursor(27, 19, 5); // Reset
     }
   }
 }
@@ -225,16 +231,16 @@ void colorThemeDrawField(int col, int row, CellState state) {
     }
   } else if (row == kNameRow) {
     // Theme name field
-    gfxClearRect(17, 17, THEME_NAME_LENGTH, 1);
-    gfxPrintf(17, 17, "%s", appSettings.themeName);
+    gfxClearRect(17, 18, THEME_NAME_LENGTH, 1);
+    gfxPrintf(17, 18, "%s", appSettings.themeName);
   } else if (row == kButtonRow) {
     // Buttons
     if (col == 0) {
-      gfxPrint(17, 18, "Save");
+      gfxPrint(17, 19, "Save");
     } else if (col == 1) {
-      gfxPrint(22, 18, "Load");
+      gfxPrint(22, 19, "Load");
     } else if (col == 2) {
-      gfxPrint(27, 18, "Reset");
+      gfxPrint(27, 19, "Reset");
     }
   }
 }
