@@ -59,7 +59,25 @@ static float envelopeTime(uint8_t value) {
   return normalized * normalized * 5.0f;
 }
 
+SampleVoice::~SampleVoice() {
+  releaseOwnedSample();
+}
+
+void SampleVoice::releaseOwnedSample() {
+  if (!ownedSample_) return;
+  free(ownedSample_->data);
+  free(ownedSample_);
+  ownedSample_ = nullptr;
+}
+
+void SampleVoice::releaseOwnedSampleIfIdle() {
+  if (!ownedSample_ || active_ || transitionPending_ || transitionFrames_) return;
+  releaseOwnedSample();
+  sample_ = nullptr;
+}
+
 void SampleVoice::init(float outputSampleRate) {
+  releaseOwnedSample();
   sample_ = nullptr;
   outputSampleRate_ = outputSampleRate;
   position_ = 0.0;
@@ -340,16 +358,45 @@ void sampleSliceFrames(uint32_t frameCount, uint8_t sliceCount, uint8_t sliceInd
   if (*endFrame > frameCount) *endFrame = frameCount;
 }
 
-void SampleVoice::configure(const InstrumentSample* sample, float pitchCents,
+bool SampleVoice::configure(const InstrumentSample* sample, float pitchCents,
                             float gain, float speedPercent, uint8_t start, uint8_t end, uint8_t loopMode,
                             uint16_t cutoffHz, uint8_t resonance, int attack, int decay,
                             int sustain, int release, int envelopeShape, uint8_t sliceCount,
                             uint8_t sliceIndex, uint8_t stretchMode, float tickRateHz,
                             uint8_t speedAlgorithm, uint8_t forceReverse, uint8_t loopStart,
-                            uint8_t xfade) {
-  sample_ = sample;
+                            uint8_t xfade, bool copySampleData) {
+  if (copySampleData) {
+    if (!sample || !sample->data || !sample->frameCount ||
+        !sample->channels ||
+        (size_t)sample->frameCount > SIZE_MAX / sample->channels / sizeof(int16_t)) {
+      releaseOwnedSample();
+      sample_ = nullptr;
+      active_ = false;
+      return false;
+    }
+    const size_t sampleElements = (size_t)sample->frameCount * sample->channels;
+    InstrumentSample* snapshot = (InstrumentSample*)malloc(sizeof(InstrumentSample));
+    int16_t* pcm = (int16_t*)malloc(sampleElements * sizeof(int16_t));
+    if (!snapshot || !pcm) {
+      free(snapshot);
+      free(pcm);
+      releaseOwnedSample();
+      sample_ = nullptr;
+      active_ = false;
+      return false;
+    }
+    *snapshot = *sample;
+    memcpy(pcm, sample->data, sampleElements * sizeof(int16_t));
+    snapshot->data = pcm;
+    releaseOwnedSample();
+    ownedSample_ = snapshot;
+    sample_ = ownedSample_;
+  } else {
+    releaseOwnedSample();
+    sample_ = sample;
+  }
   post_.setGain(gain);
-  if (!sample_ || !sample_->data || sample_->frameCount == 0) return;
+  if (!sample_ || !sample_->data || sample_->frameCount == 0) return false;
 
   // Stretch mode bypasses the granular speedPercent path entirely: the
   // stretcher applies pitch via transpose and drives its own source cursor.
@@ -475,6 +522,7 @@ void SampleVoice::configure(const InstrumentSample* sample, float pitchCents,
                     (sustain < 0 ? sample_->sustain : sustain) / 255.0f,
                     envelopeTime(release < 0 ? sample_->release : release),
                     envelopeShape < 0 ? sample_->envelopeShape : envelopeShape);
+  return true;
 }
 
 void SampleVoice::noteOn() {
@@ -632,6 +680,7 @@ void SampleVoice::stopImmediately() {
   lastOutput_[0] = lastOutput_[1] = 0.0f;
   transitionPending_ = false;
   transitionFrames_ = 0;
+  releaseOwnedSampleIfIdle();
 }
 
 void SampleVoice::finishFrame(float* stereo) {
@@ -686,7 +735,10 @@ void SampleVoice::render(float* output, size_t frames) {
   // is still pending. Convert the pending arm into a fade from the last
   // rendered output down to silence - no sample reads, no envelope.
   if (!active_) {
-    if (!transitionPending_ && !transitionFrames_) return;
+    if (!transitionPending_ && !transitionFrames_) {
+      releaseOwnedSampleIfIdle();
+      return;
+    }
     if (transitionPending_) {
       tailFrom_[0] = lastOutput_[0];
       tailFrom_[1] = lastOutput_[1];
@@ -698,6 +750,7 @@ void SampleVoice::render(float* output, size_t frames) {
     for (size_t i = 0; i < frames && transitionFrames_; i++) {
       renderTailFrame(output + i * 2);
     }
+    releaseOwnedSampleIfIdle();
     return;
   }
 
@@ -740,6 +793,7 @@ void SampleVoice::render(float* output, size_t frames) {
       kill();
     }
     if (!post_.envelopeActive()) kill();
+    releaseOwnedSampleIfIdle();
     return;
   }
 
@@ -895,6 +949,7 @@ void SampleVoice::render(float* output, size_t frames) {
       renderTailFrame(output + i * 2);
     }
   }
+  releaseOwnedSampleIfIdle();
 }
 
 static uint16_t readU16(FILE* file, bool* ok) {

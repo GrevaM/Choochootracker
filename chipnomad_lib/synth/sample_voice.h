@@ -12,14 +12,15 @@ struct InstrumentSample;
 
 class SampleVoice {
  public:
+  ~SampleVoice();
   void init(float outputSampleRate);
-  void configure(const InstrumentSample* sample, float pitchCents, float gain,
+  bool configure(const InstrumentSample* sample, float pitchCents, float gain,
                  float speedPercent, uint8_t start, uint8_t end, uint8_t loopMode, uint16_t cutoffHz,
                  uint8_t resonance, int attack = -1, int decay = -1, int sustain = -1,
                  int release = -1, int envelopeShape = -1, uint8_t sliceCount = 0,
                  uint8_t sliceIndex = 0, uint8_t stretchMode = 0, float tickRateHz = 50.0f,
                  uint8_t speedAlgorithm = 0, uint8_t forceReverse = 0, uint8_t loopStart = 0,
-                 uint8_t xfade = 0);
+                 uint8_t xfade = 0, bool copySampleData = false);
   void noteOn();
   void noteOff();
   void kill();
@@ -43,6 +44,9 @@ class SampleVoice {
 
  private:
   const InstrumentSample* sample_;
+  InstrumentSample* ownedSample_ = nullptr;
+  void releaseOwnedSample();
+  void releaseOwnedSampleIfIdle();
   float outputSampleRate_;
   double position_;
   double step_;
