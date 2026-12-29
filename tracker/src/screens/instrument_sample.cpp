@@ -138,6 +138,8 @@ static void drawStatic(void) {
   gfxPrint(0,8,"Pitch"); gfxPrint(0,9,"Stretch");
   gfxPrint(0,10,"Loop"); gfxPrint(0,11,"Speed");
   instrumentCommonDrawVoicePostStatic(1);
+  gfxSetFgColor(appSettings.colorScheme.textLabel);
+  gfxPrint(0, 12, "Mode");
   InstrumentSample* sample = &chipnomadState->project.instruments[cInstrument].chip.sample;
   updateSamplePreview(sample);
   drawSamplePreview();
@@ -146,6 +148,10 @@ static void drawStatic(void) {
 static void drawCursor(int col, int row) {
   if (row < 3) return instrumentCommonDrawCursor(col, row);
   if (instrumentCommonDrawVoicePostCursor(col, row)) return;
+  if (!col && row == 8) {
+    gfxCursor(sourceValueX, 12, 4);
+    return;
+  }
   else if (row == 3) {
     const int x = col == 0 ? sourceValueX : editLabelX;
     const int w = col == 0 ? sourceValueWidth : editLabelWidth;
@@ -177,6 +183,8 @@ static void drawField(int col, int row, CellState state) {
     gfxPrint(0, 6, "Sample");
   } else if (!col && row >= 4 && row <= 7) {
     fieldDrawLabel(0, row + 4, labels[row - 4], state);
+  } else if (!col && row == 8) {
+    fieldDrawLabel(0, 12, "Mode", state);
   }
   gfxSetFgColor(row == 5 || row == 6 ? fieldNameColor(state) : fieldValueColor(state));
   if (row == 3) {
@@ -209,6 +217,14 @@ static void drawField(int col, int row, CellState state) {
         const uint8_t speed = controlFromRange(sample->speedPercent, 500);
         if (stretchOn) gfxPrint(sourceValueX, 11, byteToHex(speed));
         else fieldDrawNumber(sourceValueX, 11, speed, state, -1.0f, false, instrumentLivePosition(liveSource1));
+      }
+      break;
+    case 8:
+      if (!col) {
+        gfxClearRect(sourceValueX, 12, 4, 1);
+        gfxSetFgColor(fieldValueColor(state));
+        const uint8_t mode = chipnomadState->project.instruments[cInstrument].samplePlaybackMode;
+        gfxPrint(sourceValueX, 12, mode == (uint8_t)SamplePlaybackMode::poly ? "POLY" : "MONO");
       }
       break;
   }
@@ -263,6 +279,14 @@ static int onEdit(int col, int row, CellEditAction action) {
         sample->speedPercent = 100;
       } else {
         handled = !col ? editNormalized16(action, &sample->speedPercent, 500) : 0;
+      }
+      break;
+    case 8:
+      if (!col) {
+        uint8_t& playbackMode = chipnomadState->project.instruments[cInstrument].samplePlaybackMode;
+        if (playbackMode > (uint8_t)SamplePlaybackMode::poly)
+          playbackMode = (uint8_t)SamplePlaybackMode::mono;
+        handled = edit8noLast(action, &playbackMode, 1, 0, (uint8_t)SamplePlaybackMode::poly);
       }
       break;
   }
