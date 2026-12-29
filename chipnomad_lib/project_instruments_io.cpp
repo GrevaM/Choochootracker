@@ -400,6 +400,14 @@ static int loadInstrumentSample(FILE* file, Instrument* instrument) {
     else if (strncmp(line, "- Sample start: ", 16) == 0) sscanf(line, "- Sample start: %hhu", &sample->start);
     else if (strncmp(line, "- Sample end: ", 14) == 0) sscanf(line, "- Sample end: %hhu", &sample->end);
     else if (strncmp(line, "- Sample loop: ", 15) == 0) sscanf(line, "- Sample loop: %hhu", &sample->loopMode);
+    else if (strncmp(line, "- Sample mode: ", 15) == 0) {
+      char* end = NULL;
+      long mode = strtol(line + 15, &end, 10);
+      while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) ++end;
+      instrument->samplePlaybackMode = end != line + 15 && end && !*end &&
+        mode == (long)SamplePlaybackMode::poly
+          ? (uint8_t)SamplePlaybackMode::poly : (uint8_t)SamplePlaybackMode::mono;
+    }
     else if (strncmp(line, "- Sample loop start: ", 21) == 0) sscanf(line, "- Sample loop start: %hhu", &sample->loopStart);
     else if (strncmp(line, "- Sample slice: ", 16) == 0) sscanf(line, "- Sample slice: %hhu", &sample->slice);
     else if (strncmp(line, "- Sample auto sensitivity: ", 26) == 0) sscanf(line, "- Sample auto sensitivity: %hhu", &sample->autoSensitivity);
@@ -428,6 +436,8 @@ static int loadInstrumentSample(FILE* file, Instrument* instrument) {
     sampleLoadWav16(sample->path, sample, error, sizeof(error));
   }
   if (sample->loopMode > 4) sample->loopMode = 0;
+  if (instrument->samplePlaybackMode > (uint8_t)SamplePlaybackMode::poly)
+    instrument->samplePlaybackMode = (uint8_t)SamplePlaybackMode::mono;
   sample->slice = sampleNormalizeSliceEx(sample->slice);
   if (sample->autoSensitivity < 1 || sample->autoSensitivity > 99) sample->autoSensitivity = 50;
   if (sample->stretchMode > 6) sample->stretchMode = 0;
@@ -1146,6 +1156,9 @@ static int saveInstrumentSample(FILE* file, Instrument* instrument) {
   fprintf(file, "- Sample start: %hhu\n", sample->start);
   fprintf(file, "- Sample end: %hhu\n", sample->end);
   fprintf(file, "- Sample loop: %hhu\n", sample->loopMode);
+  // Keep MONO projects byte-compatible with the previous serializer.
+  if (instrument->samplePlaybackMode == (uint8_t)SamplePlaybackMode::poly)
+    fprintf(file, "- Sample mode: %hhu\n", instrument->samplePlaybackMode);
   // Loop start marker: only written when it differs from the default, so
   // existing files stay byte-identical. 0 means the loop wraps to the
   // Region START.

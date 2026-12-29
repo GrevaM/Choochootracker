@@ -1776,6 +1776,7 @@ void chipnomadDestroy(ChipNomadState* state) {
       delete state->braidsVoices[i][voice];
       delete state->soundbankVoices[i][voice];
       delete state->sampleVoices[i][voice];
+      delete state->samplePolyVoices[i][voice];
       delete state->audioInputVoices[i][voice];
       delete state->scwfVoices[i][voice];
       delete state->plaitsVoices[i][voice];
@@ -1825,6 +1826,32 @@ static void syncVoicePool(Voice* (&pool)[VOICE_OWNER_COUNT][CHORD_MAX_VOICES], b
       if (!voice) voice = new Voice();
       voice->init(rate);
     }
+  }
+}
+
+static void syncSamplePolyVoicePool(ChipNomadState* state, bool directNeeded,
+                                    bool layerNeeded, float rate, int voiceTracks) {
+  for (int owner = 0; owner < VOICE_OWNER_COUNT; ++owner) {
+    const bool needed = owner < PROJECT_MAX_TRACKS
+      ? directNeeded && owner < voiceTracks : layerNeeded;
+    for (int slot = 0; slot < 2; ++slot) {
+      SampleVoice*& voice = state->samplePolyVoices[owner][slot];
+      if (!needed) {
+        delete voice;
+        voice = nullptr;
+        state->samplePolyRuntime[owner][slot] = {0, 0};
+      } else {
+        if (!voice) voice = new SampleVoice();
+        voice->init(rate);
+        state->samplePolyRuntime[owner][slot] = {0, 0};
+      }
+    }
+    for (int slot = 2; slot < CHORD_MAX_VOICES; ++slot) {
+      delete state->samplePolyVoices[owner][slot];
+      state->samplePolyVoices[owner][slot] = nullptr;
+    }
+    state->samplePolyAge[owner] = 0;
+    state->samplePolyHeldSlot[owner] = EMPTY_VALUE_8;
   }
 }
 
@@ -2104,6 +2131,7 @@ void chipnomadInitChips(ChipNomadState* state, int sampleRate, ChipFactory facto
     state->braidsDrift, state->braidsSignature, state->braidsSignatureSeed);
   syncVoicePool(state->soundbankVoices, has(InstrumentType::SoundFont), inLayer(InstrumentType::SoundFont), rate, voiceTracks);
   syncVoicePool(state->sampleVoices, has(InstrumentType::Sample), inLayer(InstrumentType::Sample), rate, voiceTracks);
+  syncSamplePolyVoicePool(state, has(InstrumentType::Sample), inLayer(InstrumentType::Sample), rate, voiceTracks);
   syncVoicePool(state->audioInputVoices, has(InstrumentType::AudioIn), inLayer(InstrumentType::AudioIn), rate, voiceTracks);
   syncVoicePool(state->scwfVoices, has(InstrumentType::SCWF) || has(InstrumentType::BYOWTBL), inLayer(InstrumentType::SCWF) || inLayer(InstrumentType::BYOWTBL), rate, voiceTracks);
   syncVoicePool(state->plaitsVoices, has(InstrumentType::Plaits), inLayer(InstrumentType::Plaits), rate, voiceTracks);
@@ -3155,9 +3183,15 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples, const flo
       for (int t = 0; t < PROJECT_MAX_TRACKS; ++t)
         for (int v = 0; v < CHORD_MAX_VOICES; ++v)
           if (state->soundbankVoices[t][v]) state->soundbankVoices[t][v]->stopImmediately();
-      for (int t = 0; t < PROJECT_MAX_TRACKS; ++t)
+      for (int t = 0; t < PROJECT_MAX_TRACKS; ++t) {
         for (int v = 0; v < CHORD_MAX_VOICES; ++v)
           if (state->sampleVoices[t][v]) state->sampleVoices[t][v]->stopImmediately();
+        for (int v = 0; v < 2; ++v) {
+          if (state->samplePolyVoices[t][v]) state->samplePolyVoices[t][v]->stopImmediately();
+          state->samplePolyRuntime[t][v] = {0, 0};
+        }
+        state->samplePolyHeldSlot[t] = EMPTY_VALUE_8;
+      }
       auto& transition = state->stopTransition;
       if (!transition.pending && !transition.remaining &&
           (transition.last[0] != 0 || transition.last[1] != 0) &&
@@ -3201,6 +3235,7 @@ int chipnomadRender(ChipNomadState* state, float* buffer, int samples, const flo
     renderStereoVoiceTracks(state, state->soundbankVoices, frames, true);
     // Sample voices keep the same short de-click tail after KILL/retrigger.
     renderStereoVoiceTracks(state, state->sampleVoices, frames, true);
+    renderStereoVoiceTracks(state, state->samplePolyVoices, frames, true);
     for (int t = 0; t < voiceOwnerLimit(state); ++t) {
       if (!voiceOwnerValid(state, t)) continue;
       int instrumentIdx = voiceOwnerState(state, t)->note.instrument;
@@ -3374,7 +3409,20 @@ static void applyVoiceEvents(ChipNomadState* state, uint64_t dueMicros) {
         applyEvent(state->audioInputVoices[trackIdx]);
         break;
       case InstrumentType::Sample:
-        applyEvent(state->sampleVoices[trackIdx]);
+        // POLY Note On is applied by updateSampleVoices() to a detached
+        // voice. Still deliver Note Off/KILL to the legacy pool: an earlier
+        // MONO note may have been held when the selected instrument changed
+        // to a POLY Sample before its release event arrived.
+        if (project->instruments[track->note.instrument].samplePlaybackMode ==
+            (uint8_t)SamplePlaybackMode::poly) {
+          for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) {
+            if (track->note.noteKilled) state->sampleVoices[trackIdx][slot]->kill();
+            else if (track->note.noteReleased) state->sampleVoices[trackIdx][slot]->noteOff();
+          }
+        } else {
+          // The legacy MONO pool retains its original event path.
+          applyEvent(state->sampleVoices[trackIdx]);
+        }
         break;
       case InstrumentType::SCWF:
       case InstrumentType::BYOWTBL:
@@ -3639,21 +3687,106 @@ static void updateAudioInputVoices(ChipNomadState* state) {
 }
 
 static void updateSampleVoices(ChipNomadState* state) {
-  if (!state->sampleVoices[0][0]) return;
+  bool hasSampleVoicePool = false;
+  for (int owner = 0; owner < VOICE_OWNER_COUNT; ++owner) {
+    if (state->sampleVoices[owner][0] || state->samplePolyVoices[owner][0]) {
+      hasSampleVoicePool = true;
+      break;
+    }
+  }
+  if (!hasSampleVoicePool) return;
   Project* project = &state->audioProject;
   PlaybackState* playback = &state->playbackState;
   for (int trackIdx = 0; trackIdx < voiceOwnerLimit(state); trackIdx++) {
     if (!voiceOwnerValid(state, trackIdx)) continue;
     PlaybackTrackState* track = voiceOwnerState(state, trackIdx);
     SampleVoice** voices = state->sampleVoices[trackIdx];
-    if (!voices[0]) continue;
-    if (track->note.instrument == EMPTY_VALUE_8 ||
-        project->instruments[track->note.instrument].type != InstrumentType::Sample) {
-      for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot) voices[slot]->kill();
+
+    // KILL is track-wide, so it also ends any detached POLY sample voices.
+    if (track->note.noteKilled || track->mode == PlaybackMode::stopped) {
+      for (int slot = 0; slot < 2; ++slot) {
+        if (state->samplePolyVoices[trackIdx][slot])
+          state->samplePolyVoices[trackIdx][slot]->kill();
+        state->samplePolyRuntime[trackIdx][slot] = {0, 0};
+      }
+      state->samplePolyHeldSlot[trackIdx] = EMPTY_VALUE_8;
+    }
+
+    // The held slot is captured at POLY Note On. Do not infer its identity
+    // from note.instrument: an instrument-only row may change that field
+    // before Note Off arrives.
+    if (track->note.noteReleased) {
+      const uint8_t heldSlot = state->samplePolyHeldSlot[trackIdx];
+      if (heldSlot < 2) {
+        SampleVoice* heldVoice = state->samplePolyVoices[trackIdx][heldSlot];
+        if (heldVoice && heldVoice->active() &&
+            !state->samplePolyRuntime[trackIdx][heldSlot].released) {
+          heldVoice->noteOff();
+          state->samplePolyRuntime[trackIdx][heldSlot].released = 1;
+        }
+      }
+      state->samplePolyHeldSlot[trackIdx] = EMPTY_VALUE_8;
+    }
+
+    const bool selectedSample = track->note.instrument != EMPTY_VALUE_8 &&
+      project->instruments[track->note.instrument].type == InstrumentType::Sample;
+    if (!selectedSample) {
+      if (voices[0])
+        for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot)
+          if (voices[slot]) voices[slot]->kill();
+      // Preserve the legacy rule that switching away from Sample stops its
+      // playback. Detached POLY voices only survive changes between Sample
+      // instruments, not a switch to an unrelated instrument type.
+      for (int slot = 0; slot < 2; ++slot) {
+        if (state->samplePolyVoices[trackIdx][slot])
+          state->samplePolyVoices[trackIdx][slot]->kill();
+        state->samplePolyRuntime[trackIdx][slot] = {0, 0};
+      }
+      state->samplePolyHeldSlot[trackIdx] = EMPTY_VALUE_8;
       continue;
     }
 
     InstrumentSample* sample = &project->instruments[track->note.instrument].chip.sample;
+    const bool polyMode = project->instruments[track->note.instrument].samplePlaybackMode ==
+      (uint8_t)SamplePlaybackMode::poly;
+
+    if (polyMode) {
+      if (track->note.noteKilled || track->note.noteReleased || !track->note.noteTriggered)
+        continue;
+      // Starting a POLY note replaces any legacy MONO sample playback on
+      // the track, but leaves the other detached POLY voice untouched.
+      if (voices[0])
+        for (int slot = 0; slot < CHORD_MAX_VOICES; ++slot)
+          if (voices[slot]) voices[slot]->kill();
+    } else if (track->note.noteTriggered) {
+      // MONO is intentionally the legacy path: beginning a MONO sample
+      // clears both detached POLY voices before the original voices retrigger.
+      for (int slot = 0; slot < 2; ++slot) {
+        if (state->samplePolyVoices[trackIdx][slot])
+          state->samplePolyVoices[trackIdx][slot]->kill();
+        state->samplePolyRuntime[trackIdx][slot] = {0, 0};
+      }
+      state->samplePolyHeldSlot[trackIdx] = EMPTY_VALUE_8;
+    }
+
+    SampleVoice* polyVoice = nullptr;
+    int polySlot = -1;
+    if (polyMode) {
+      // Prefer a free slot. If both are in use, steal the oldest voice.
+      for (int slot = 0; slot < 2; ++slot) {
+        SampleVoice* candidate = state->samplePolyVoices[trackIdx][slot];
+        if (candidate && !candidate->active()) {
+          polySlot = slot;
+          break;
+        }
+      }
+      if (polySlot < 0) {
+        polySlot = 0;
+        if (state->samplePolyRuntime[trackIdx][1].age <
+            state->samplePolyRuntime[trackIdx][0].age) polySlot = 1;
+      }
+      if (polySlot >= 0) polyVoice = state->samplePolyVoices[trackIdx][polySlot];
+    }
     int pitchCents = sample->pitch * 100 + track->note.fineOffset;
     int speedPercent = sample->speedPercent;
     int loopMode = sample->loopMode;
@@ -3794,7 +3927,7 @@ static void updateSampleVoices(ChipNomadState* state) {
     }
     applyVoicePostModulations(track, InstrumentType::Sample, &attack, &decay, &sustain, &release,
                               &shape, &triggerDecay, &triggerColor);
-    for (int slot = 0; slot < track->chordVoiceCount; ++slot) {
+    auto configureSampleVoice = [&](int slot, SampleVoice* voice, bool copySampleData) {
       int voicePitchCents = pitchCents;
       uint8_t voiceSliceIndex = sliceIndex;
       if (sliceCount) {
@@ -3813,10 +3946,28 @@ static void updateSampleVoices(ChipNomadState* state) {
         // A sliced sample keeps its root slice; CRD still supplies voice intervals.
         voicePitchCents += noteCents - rootCents;
       }
-      voices[slot]->configure(sample, (float)voicePitchCents, gain / track->chordVoiceCount, (float)speedPercent, start, end, (uint8_t)loopMode,
+      const float voiceGain = gain / (polyMode ? 1.0f :
+        (track->chordVoiceCount > 0 ? (float)track->chordVoiceCount : 1.0f));
+      return voice->configure(sample, (float)voicePitchCents, voiceGain, (float)speedPercent, start, end, (uint8_t)loopMode,
                               (uint16_t)cutoff, (uint8_t)resonance, attack, decay, sustain, release, shape,
                               sliceCount, voiceSliceIndex, sample->stretchMode, project->tickRate,
-                              sample->speedAlgorithm, forceReverse, effectiveLoopStart, xfade);
+                              sample->speedAlgorithm, forceReverse, effectiveLoopStart, xfade, copySampleData);
+    };
+
+    if (polyMode) {
+      if (polyVoice && configureSampleVoice(0, polyVoice, true)) {
+        polyVoice->noteOn();
+        uint32_t age = ++state->samplePolyAge[trackIdx];
+        if (!age) age = ++state->samplePolyAge[trackIdx];
+        state->samplePolyRuntime[trackIdx][polySlot] = {0, age};
+        state->samplePolyHeldSlot[trackIdx] = (uint8_t)polySlot;
+      } else if (polySlot >= 0) {
+        state->samplePolyRuntime[trackIdx][polySlot] = {0, 0};
+        state->samplePolyHeldSlot[trackIdx] = EMPTY_VALUE_8;
+      }
+    } else {
+      for (int slot = 0; slot < track->chordVoiceCount; ++slot)
+        if (voices[slot]) configureSampleVoice(slot, voices[slot], false);
     }
   }
 }

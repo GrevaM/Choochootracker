@@ -166,6 +166,19 @@ struct ChipNomadState {
   SoundbankVoice* soundbankVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   AudioInputVoice* audioInputVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   SampleVoice* sampleVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  // Two independent Sample note voices used only by instruments in POLY
+  // mode. Remaining columns stay null so the standard voice renderer can
+  // process this pool without changing any other instrument pool.
+  SampleVoice* samplePolyVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
+  struct SamplePolyVoiceRuntime {
+    uint8_t released;
+    uint32_t age;
+  } samplePolyRuntime[VOICE_OWNER_COUNT][2];
+  // Exact POLY slot currently addressed by this track's Note Off. Instrument
+  // selection can change independently, so this must not be inferred from
+  // PlaybackNoteState::instrument.
+  uint8_t samplePolyHeldSlot[VOICE_OWNER_COUNT];
+  uint32_t samplePolyAge[VOICE_OWNER_COUNT];
   SCWFVoice* scwfVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   PlaitsVoice* plaitsVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];
   PlaitsAltVoice* plaitsAltVoices[VOICE_OWNER_COUNT][CHORD_MAX_VOICES];

@@ -464,6 +464,8 @@ struct InstrumentPlaits : InstrumentVoicePostSettings {
 // Maximum number of slices per sample (all slice modes, plan decision D7).
 #define PROJECT_SAMPLE_MAX_SLICES 64
 
+enum class SamplePlaybackMode : uint8_t { mono = 0, poly = 1 };
+
 struct InstrumentSample : InstrumentVoicePostSettings {
   char path[PROJECT_SAMPLE_PATH_LENGTH + 1];
   uint32_t sampleRate;
@@ -709,6 +711,9 @@ struct Instrument {
   Modulation modulation[4];
   // Audio Input only: 0 = external live input, 1..8 = internal track 1..8.
   InstrumentAudioInputSource audioInputSource;
+  // Used only when type == InstrumentType::Sample. Keeping this outside
+  // InstrumentSample avoids changing its reuse inside SCWF oscillators.
+  uint8_t samplePlaybackMode; // 0 = MONO (legacy default), 1 = POLY.
   InstrumentChipData chip;
 };
 
